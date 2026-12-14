@@ -1,0 +1,92 @@
+{
+  "backend": "cuda",
+  "device": {
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "compute_capability": "89",
+    "device_id": 0,
+    "gpu_bytes": 8585216000,
+    "cupy": "14.2.0",
+    "driver": 12070,
+    "cuda_runtime": 12090,
+    "cusparse": 12510,
+    "cusparse_lib": "libcusparse.so.12",
+    "ge_crc": "Independent CRC only, GE-SpMM Algorithm 2, arXiv:2007.03179. No CWM.",
+    "cusparse_calls": {
+      "cusparse": "cusparseSpMM DEFAULT",
+      "cusparse2": "cusparseSpMM CSR_ALG2",
+      "spmv": "column loop cusparseSpMV DEFAULT incl. layout"
+    },
+    "dtype": "float32",
+    "layout": "C",
+    "split_max_nnz": 128
+  },
+  "rounds": 5,
+  "methods": [
+    "cusparse",
+    "spmv",
+    "csr",
+    "csr4",
+    "adaptive"
+  ],
+  "widths": [
+    1,
+    4,
+    16,
+    32
+  ],
+  "matrices": {
+    "screened_upwind": {
+      "shape": [
+        7056,
+        7056
+      ],
+      "nnz": 34944,
+      "sha256": "602ac90542c25abe735fd4d2f5b2fad8142affc3f6e819ee616b6d52aec17972",
+      "pc": "jacobi"
+    },
+    "coupled4": {
+      "shape": [
+        6400,
+        6400
+      ],
+      "nnz": 222784,
+      "sha256": "466e98eeaadb9e1c7e1110ec71537a0f3c65340c0a74a73b5bd57526f6b4ca83",
+      "pc": "jacobi"
+    },
+    "shifted_bcsstk17": {
+      "shape": [
+        10974,
+        10974
+      ],
+      "nnz": 428650,
+      "sha256": "aa41a20ef503e9b2c97353979f892329a0760d82c9e59dc1a1943fccd6e90bab",
+      "pc": "jacobi"
+    },
+    "sherman3": {
+      "shape": [
+        5005,
+        5005
+      ],
+      "nnz": 20033,
+      "sha256": "eb2a256feda2c692e70958f0eb58d509badb9f7fb4b2e754fd7b6ae21349f341",
+      "pc": "ilu"
+    }
+  },
+  "tol": 1e-05,
+  "maxiter": 160,
+  "reuse_hint": {
+    "jacobi": 16,
+    "ilu": 1
+  },
+  "ilu_params": [
+    1e-09,
+    20
+  ],
+  "refresh": 12,
+  "seed": "103+rhs",
+  "order_seed": 2012,
+  "initial": "zero",
+  "F": "A64 @ Xstar",
+  "AV": "FP32",
+  "LS": "FP64"
+}
