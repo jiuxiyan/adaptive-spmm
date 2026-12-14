@@ -1,0 +1,45 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>自适应 SpMM｜计时明细</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f6;color:#162f41;font:15px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1140px;margin:auto;padding:40px 24px 60px}header{border-top:5px solid #096e65;padding-top:19px}small{letter-spacing:.06em;color:#006e66;font-weight:650}h1,h2{line-height:1.32;letter-spacing:-.03em}h1{font-size:clamp(26px,4vw,40px);margin:9px 0}h2{font-size:22px;margin:32px 0 14px}p{margin:8px 0;color:#4f6573}.stats{display:grid;gap:12px;grid-template-columns:repeat(3,1fr);margin:18px 0}.metric{background:#123449;color:#fff;padding:18px 22px;border-radius:10px}.metric b{display:block;font-size:32px;color:#a9eedc;font-weight:620}section{padding:20px;background:white;border:1px solid #d7e2e2;border-radius:12px}nav{display:flex;gap:12px 20px;flex-wrap:wrap;margin-bottom:14px}label{display:grid;font-size:13px;color:#4f6573;gap:4px}select{font:inherit;font-size:14px;padding:7px 10px;background:#fff;border:1px solid #b9c9cf;border-radius:6px;color:#16384b}.scroll{overflow:auto;max-height:500px}table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}th,td{padding:9px 11px;text-align:right;border-bottom:1px solid #e6eeee}th{background:#ebf1f3;position:sticky;top:0;z-index:1;color:#45606f}td:first-child,th:first-child{text-align:left}td:last-child{font-weight:bold}tr:hover{background:#f1f8f7}.pos{color:#006556}.neg{color:#9c4018}.note{font-size:13px;margin-top:14px}.viz{display:flex;align-items:center;justify-content:end;gap:9px}.bar{width:90px;height:8px;background:#e5eeef;border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;background:#0b8b79}.neg i{background:#ce7945}.num{min-width:61px}#status{color:#075f58;font-weight:600;margin:8px 0 14px}@media(max-width:690px){main{padding:22px 12px}section{padding:12px}.stats{grid-template-columns:1fr}.metric{display:flex;align-items:center;justify-content:space-between}.metric b{font-size:24px}}
+</style>
+<main><header><small id="device"></small><h1>自适应 SpMM 与斜投影求解</h1><p id="note"></p></header>
+<div class="stats" id="cards"></div>
+<h2>第 5 章　乘法耗时</h2><section>
+<nav><label>对照方法<select id="method"></select></label><label>输入矩阵<select id="mat"></select></label><label>稠密宽度 k<select id="width"></select></label><label>复用次数 N<select id="reuse"></select></label></nav>
+<div id="status"></div><div class="scroll"><table><thead><tr><th>矩阵</th><th>k</th><th>N</th><th>选中路径</th><th>对照 ms</th><th>自适应 ms</th><th>加速比</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="note">每组用计划准备加上 N 次真实乘法的总耗时比较。加速比超过 1 表示自适应更快。条形长度在 6 倍处封顶，右侧保留实测数值。</p></section>
+<h2>第 6 章　同一算法替换乘法后端</h2><section><nav><label>对照方法<select id="solver"></select></label><label>右端项数<select id="rhs"></select></label></nav><div id="status2"></div><div class="scroll"><table><thead><tr><th>系统</th><th>右端项</th><th>迭代</th><th>AV 加速</th><th>对照 ms</th><th>自适应 ms</th><th>完整加速</th></tr></thead><tbody id="systems"></tbody></table></div>
+<p class="note">AV 列仅比较累计乘法。完整耗时包含预条件、计划准备、最小二乘、迭代和双精度复核。shifted_bcsstk17 使用行归一化并平移后的系数。所有右端项由已知解制造。</p></section>
+<p class="note">顶部数字固定为多列或多右端项相对默认库的结果。各组取独立重复的中位数，再对各组加速比取几何平均。未同时收敛的组不参与求解加速统计。</p></main>
+<script>
+const D=__DATA__;
+const get=id=>document.getElementById(id), names=x=>D.names[x]||x, geo=a=>a.length?Math.exp(a.reduce((s,x)=>s+Math.log(x),0)/a.length):NaN;
+const fmt=x=>Number.isFinite(x)?x.toFixed(2)+'×':'—', ms=x=>x.toFixed(4), opts=(id,vals,nm=x=>x)=>get(id).innerHTML=vals.map(x=>'<option value="'+x+'">'+nm(x)+'</option>').join('');
+const numeric=a=>[...new Set(a)].sort((a,b)=>a-b);
+const pass=(x,key)=>get(key).value==='all'||(get(key).value==='multi'?x>1:x===+get(key).value);
+function score(x){if(!Number.isFinite(x))return '未收敛';return '<div class="viz '+(x>=1?'pos':'neg')+'"><div class="bar"><i style="width:'+Math.min(x*100/6,100)+'%"></i></div><span class="num">'+fmt(x)+'</span></div>'}
+get('device').textContent=D.device+'　/　每组 '+D.rounds+' 次';
+get('note').textContent=D.note+' 自适应求解通过 '+D.ok+' / '+D.total+' 次真残差检查。';
+let S=D.solves.filter(r=>r.baseline===D.base&&r.rhs>1&&r.success);
+get('cards').innerHTML=[['多列乘法 · 对比 '+names(D.base),D.ops.filter(r=>r.k>1&&r.b[D.base]).map(r=>r.b[D.base]/r.t)],['求解中的累计 AV',S.map(r=>r.av_speedup)],['完整多右端项求解',S.map(r=>r.speedup)]].map(([t,x])=>'<div class="metric">'+t+'<b>'+fmt(geo(x))+'</b></div>').join('');
+opts('method',D.methods.filter(z=>z!=='adaptive'),names);get('method').value=D.base;
+opts('mat',['all',...new Set(D.ops.map(r=>r.m))],x=>x==='all'?'全部矩阵':x);
+const wname=x=>x==='all'?'全部':x==='multi'?'仅多列':x;
+opts('width',['multi','all',...numeric(D.ops.map(r=>r.k))],wname);
+opts('reuse',['all',...numeric(D.ops.map(r=>r.n))],wname);
+opts('solver',[...new Set(D.solves.map(r=>r.baseline))],names);get('solver').value=D.base;
+opts('rhs',['multi','all',...numeric(D.solves.map(r=>r.rhs))],wname);
+const row=a=>'<tr>'+a.map(z=>'<td>'+z+'</td>').join('')+'</tr>';
+function render(){
+ const m=get('method').value,mat=get('mat').value;
+ const runs=D.ops.filter(r=>(mat==='all'||mat===r.m)&&pass(r.k,'width')&&pass(r.n,'reuse')&&r.b[m]);
+ const values=runs.map(r=>r.b[m]/r.t);
+ get('status').textContent=runs.length+' 组　·　几何平均 '+fmt(geo(values))+'　·　自适应更快 '+values.filter(v=>v>1).length+' 组';
+ get('rows').innerHTML=runs.map(r=>row([r.m,r.k,r.n,names(r.c),ms(r.b[m]),ms(r.t),score(r.b[m]/r.t)])).join('');
+ const rows=D.solves.filter(r=>r.baseline===get('solver').value&&pass(r.rhs,'rhs')),ok=rows.filter(r=>r.success);
+ get('status2').textContent='双方收敛 '+ok.length+' / '+rows.length+' 组　·　累计 AV '+fmt(geo(ok.map(r=>r.av_speedup)))+'　·　完整求解 '+fmt(geo(ok.map(r=>r.speedup)));
+ get('systems').innerHTML=rows.map(r=>row([r.matrix,r.rhs,r.steps,fmt(r.av_speedup),ms(r.baseline_ms),ms(r.adaptive_ms),score(r.speedup)])).join('');
+}
+document.querySelectorAll('select').forEach(el=>el.onchange=render);render();
+</script></html>

@@ -1,0 +1,43 @@
+# Local build and interpreters
+/build/
+/.venv*/
+venv/
+__pycache__/
+*.py[cod]
+*.so
+*.dylib
+*.o
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.DS_Store
+.vscode/
+.idea/
+# Local caches, diagnostics, paper materials and credentials
+/data/
+/results/
+*.log
+*.zip
+*.tar.gz
+*.npz
+*.mtx
+*.mat
+*.pdf
+*.docx
+*.webp
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.ppk
+id_rsa*
+id_ed25519*
+# Publish only the explicit, screened evidence directory under benchmarks/
+/benchmarks/rtx4060/**/console*
+/benchmarks/rtx4060/**/status.json
+/benchmarks/rtx4060/**/smoke/
+/benchmarks/rtx4060/**/view.html

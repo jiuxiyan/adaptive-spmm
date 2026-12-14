@@ -1,0 +1,330 @@
+"""NVIDIA backend. Importable without CuPy, never silently executes on CPU.
+
+Use a single CUDA device and stream for the lifetime of a CUDA instance. All
+plans accept row-major GPU arrays of shape (n, k) and return fresh buffers.
+Preparation includes format creation, H2D of A, descriptors and workspace.
+"""
+from __future__ import annotations
+
+import ctypes as ct
+import weakref
+from pathlib import Path
+
+import numpy as np
+from scipy.sparse import csr_matrix
+
+_I32 = np.iinfo(np.int32).max
+_SEGMENT = 128
+_NAMES = ("csr", "csr4", "bsr", "sell", "split_part", "split_finish", "ge_crc")
+_SOURCE = Path(__file__).with_name("cuda_kernels.cu")
+
+
+def _require(size, limit):
+    if size > limit:
+        raise MemoryError(f"CUDA plan needs up to {size:,} bytes, budget {limit:,}")
+
+
+def _sell(a, budget):
+    m = a.shape[0]
+    lengths = np.diff(a.indptr)
+    widths = np.maximum.reduceat(lengths, np.arange(0, m, 32)).astype(np.int64)
+    ptr = np.r_[np.int64(0), (32 * widths).cumsum()]
+    size = int(ptr[-1])
+    if size > _I32:
+        raise MemoryError("SELL32 offsets exceed int32")
+    _require(4*ptr.size + 8*size, budget)
+    idx, val = np.zeros(size, np.int32), np.zeros(size, np.float32)
+    # Keep transient index arrays bounded even for large, padded slices.
+    for start in range(0, a.nnz, 1 << 19):
+        p = np.arange(start, min(start + (1 << 19), a.nnz), dtype=np.int64)
+        row = np.searchsorted(a.indptr, p, side="right") - 1
+        addr = ptr[row//32] + 32*(p - a.indptr[row]) + row%32
+        idx[addr], val[addr] = a.indices[p], a.data[p]
+    return ptr.astype(np.int32), idx, val
+
+
+def _bsr(a, budget):
+    m, n = a.shape
+    # An upper bound, so extremely sparse block layouts are rejected before
+    # creating potentially very large FP32 block arrays on either CPU or GPU.
+    max_blocks = min(a.nnz, ((m+3)//4) * ((n+3)//4))
+    _require(68*max_blocks + 4*((m+3)//4+1), budget)
+    ptr = np.pad(a.indptr, (0, -m % 4), mode="edge")
+    padded = csr_matrix((a.data, a.indices, ptr), shape=(m+(-m % 4), n+(-n % 4)))
+    blocks = padded.tobsr(blocksize=(4, 4))
+    return (blocks.indptr.astype(np.int32, copy=False),
+            blocks.indices.astype(np.int32, copy=False), blocks.data)
+
+
+def _split(a, k, budget):
+    lengths = np.diff(a.indptr).astype(np.int64)
+    count = np.maximum(1, (lengths + _SEGMENT - 1)//_SEGMENT)
+    total = int(count.sum())
+    if total > _I32:
+        raise MemoryError("split task offsets exceed int32")
+    long_rows = np.flatnonzero(count > 1).astype(np.int32)
+    reduce_ptr = np.r_[np.int32(0), count[long_rows].cumsum(dtype=np.int32)]
+    partial_count = int(reduce_ptr[-1])
+    _require(8*a.nnz + 4*(2*total + 2*long_rows.size + 2 + partial_count*k), budget)
+    dest = np.repeat(np.arange(count.size, dtype=np.int32), count)
+    begin = count.cumsum() - count
+    starts = np.empty(total+1, np.int32)
+    starts[:-1] = a.indptr[dest] + _SEGMENT*(np.arange(total) - begin[dest])
+    starts[-1] = a.nnz
+    dest[count[dest] > 1] = -1 - np.arange(partial_count, dtype=np.int32)
+    return starts, dest, reduce_ptr, long_rows
+
+
+# Call the public NVIDIA Generic C API directly. This keeps row-major SpMM
+# descriptors and workspace across calls and avoids hidden layout conversion.
+# Symbol and enum definitions: CUDA Toolkit 12.x/13.x, cusparse.h.
+_P, _I, _L = ct.c_void_p, ct.c_int, ct.c_int64
+_F32, _INDEX_32I, _ROW_MAJOR, _CSR_ALG2 = 0, 2, 2, 6
+
+
+def _checked(status, fn, args):
+    if status:
+        raise RuntimeError(f"{fn.__name__} failed (cuSPARSE status {status})")
+    return status
+
+
+class _CuSparse:
+    def __init__(self, cp):
+        # Ask CuPy to load its matching library first (also handles pip wheels).
+        _ = cp.cuda.Device().cusparse_handle
+        major = cp.cuda.runtime.runtimeGetVersion() // 1000
+        names = (f"libcusparse.so.{major}", "libcusparse.so.12", "libcusparse.so")
+        for name in dict.fromkeys(names):
+            try:
+                self.lib = ct.CDLL(name)
+                break
+            except OSError:
+                continue
+        else:
+            raise RuntimeError("Cannot load libcusparse.so. Use Linux and a matching CUDA Toolkit.")
+        sig = {
+            "Create": [_P], "Destroy": [_P], "GetVersion": [_P, _P], "SetStream": [_P, _P],
+            "CreateCsr": [_P, _L, _L, _L, _P, _P, _P, _I, _I, _I, _I],
+            "DestroySpMat": [_P],
+            "CreateDnMat": [_P, _L, _L, _L, _P, _I, _I],
+            "CreateDnVec": [_P, _L, _P, _I],
+            "DestroyDnMat": [_P], "DestroyDnVec": [_P],
+            "DnMatSetValues": [_P, _P], "DnVecSetValues": [_P, _P],
+            "SpMM": [_P, _I, _I, _P, _P, _P, _P, _P, _I, _I, _P],
+            "SpMV": [_P, _I, _P, _P, _P, _P, _P, _I, _I, _P],
+        }
+        for op in ("SpMM", "SpMV"):
+            sig[op + "_bufferSize"] = sig[op]
+        for name, types in sig.items():
+            fn = getattr(self.lib, "cusparse" + name)
+            fn.argtypes, fn.restype, fn.errcheck = types, _I, _checked
+            setattr(self, name, fn)
+        self.h = _P()
+        self.Create(ct.byref(self.h))
+        weakref.finalize(self, self.Destroy, self.h)
+        version = _I()
+        self.GetVersion(self.h, ct.byref(version))
+        self.version = version.value
+        self.SetStream(self.h, cp.cuda.get_current_stream().ptr)
+
+
+class _LibraryPlan:
+    """Reuse descriptors and scratch space without sharing output buffers."""
+
+    def __init__(self, cp, lib, sparse, m, n, k, method, budget):
+        self.cp, self.lib, self.sparse = cp, lib, sparse
+        self.m, self.n, self.k = m, n, k
+        self.mv = method == "spmv"
+        a, x, y = _P(), _P(), _P()
+        ptr, col, val = sparse
+        lib.CreateCsr(ct.byref(a), m, n, val.size, ptr.data.ptr, col.data.ptr, val.data.ptr,
+                      _INDEX_32I, _INDEX_32I, 0, _F32)
+        weakref.finalize(self, lib.DestroySpMat, a)
+        # Real temporary buffers for the workspace query. Every call sets both
+        # descriptors to the current input and a newly allocated output.
+        samples = []
+        for desc, rows in ((x, n), (y, m)):
+            sample = cp.empty((rows, 1 if self.mv else k), dtype=cp.float32)
+            samples.append(sample)
+            if self.mv:
+                lib.CreateDnVec(ct.byref(desc), rows, sample.data.ptr, _F32)
+                weakref.finalize(self, lib.DestroyDnVec, desc)
+            else:
+                lib.CreateDnMat(ct.byref(desc), rows, k, k, sample.data.ptr, _F32, _ROW_MAJOR)
+                weakref.finalize(self, lib.DestroyDnMat, desc)
+        self.x, self.y = x, y
+        self.alpha, self.beta = ct.c_float(1), ct.c_float(0)
+        alg = _CSR_ALG2 if method == "cusparse2" else 0
+        ops = (0,) if self.mv else (0, 0)  # NON_TRANSPOSE
+        self.args = (lib.h, *ops, ct.byref(self.alpha), a, x, ct.byref(self.beta), y, _F32, alg)
+        size = ct.c_size_t()
+        query = lib.SpMV_bufferSize if self.mv else lib.SpMM_bufferSize
+        query(*self.args, ct.byref(size))
+        _require(size.value, budget)
+        self.workspace = cp.empty(max(size.value, 1), dtype=cp.uint8)
+
+    def __call__(self, b):
+        cp, lib = self.cp, self.lib
+        workspace = self.workspace.data.ptr
+        if not self.mv:
+            c = cp.empty((self.m, self.k), dtype=cp.float32)
+            lib.DnMatSetValues(self.x, b.data.ptr)
+            lib.DnMatSetValues(self.y, c.data.ptr)
+            lib.SpMM(*self.args, workspace)
+            return c
+        # Column-by-column SpMV includes packing and restoring row-major output.
+        bt = cp.ascontiguousarray(b.T)
+        ct_out = cp.empty((self.k, self.m), dtype=cp.float32)
+        for j in range(self.k):
+            lib.DnVecSetValues(self.x, bt.data.ptr + j*self.n*4)
+            lib.DnVecSetValues(self.y, ct_out.data.ptr + j*self.m*4)
+            lib.SpMV(*self.args, workspace)
+        return cp.ascontiguousarray(ct_out.T)
+
+
+class CUDA:
+    name = "cuda"
+    library = "cusparse"
+    methods = ("csr", "split", "bsr", "sell", "cusparse", "spmv", "csr4", "cusparse2", "ge_crc")
+
+    def __init__(self):
+        try:
+            import cupy as cp
+        except ImportError as exc:
+            raise RuntimeError("CUDA requires CuPy for the installed CUDA version") from exc
+        if cp.cuda.runtime.is_hip or not cp.cuda.runtime.getDeviceCount():
+            raise RuntimeError("A CUDA-capable NVIDIA GPU is required")
+        self.xp = cp
+        self.device_id = cp.cuda.Device().id
+        self.stream = cp.cuda.get_current_stream()
+        self.lib = _CuSparse(cp)
+        self.module = cp.RawModule(code=_SOURCE.read_text(encoding="utf-8"), options=("--std=c++17",))
+        self.kernel = {name: self.module.get_function(name) for name in _NAMES}
+
+    def metadata(self):
+        cp = self.xp
+        props = cp.cuda.runtime.getDeviceProperties(self.device_id)
+        name = props["name"]
+        return dict(device=name.decode() if isinstance(name, bytes) else str(name),
+                    compute_capability=str(cp.cuda.Device().compute_capability),
+                    device_id=self.device_id, gpu_bytes=int(props["totalGlobalMem"]),
+                    cupy=cp.__version__, driver=cp.cuda.runtime.driverGetVersion(),
+                    cuda_runtime=cp.cuda.runtime.runtimeGetVersion(), cusparse=self.lib.version,
+                    cusparse_lib=self.lib.lib._name,
+                    ge_crc="Independent CRC only, GE-SpMM Algorithm 2, arXiv:2007.03179. No CWM.",
+                    cusparse_calls={"cusparse": "cusparseSpMM DEFAULT",
+                                    "cusparse2": "cusparseSpMM CSR_ALG2",
+                                    "spmv": "column loop cusparseSpMV DEFAULT incl. layout"},
+                    dtype="float32", layout="C", split_max_nnz=_SEGMENT)
+
+    def sync(self):
+        self.xp.cuda.get_current_stream().synchronize()
+
+    def array(self, x):
+        return self.xp.asarray(x, dtype=self.xp.float32, order="C")
+
+    def host(self, y):
+        return self.xp.asnumpy(y)
+
+    def event_ms(self, fn, reps):
+        if reps < 1:
+            raise ValueError("reps must be positive")
+        cuda = self.xp.cuda
+        start, end = cuda.Event(), cuda.Event()
+        start.record()
+        for _ in range(reps):
+            fn()
+        end.record()
+        end.synchronize()
+        return cuda.get_elapsed_time(start, end)/reps
+
+    def prepare(self, A, k, method):
+        cp = self.xp
+        if cp.cuda.Device().id != self.device_id or cp.cuda.get_current_stream().ptr != self.stream.ptr:
+            raise RuntimeError("Prepare the plan on the original CUDA device and stream")
+        m, n = A.shape
+        if method not in self.methods:
+            raise ValueError(f"Unknown CUDA method: {method}")
+        if not isinstance(k, (int, np.integer)) or min(m, n, k) <= 0:
+            raise ValueError("Expected positive dimensions and integer width")
+        k = int(k)
+        if max(m, n, k, A.nnz) > _I32:
+            raise ValueError("CUDA sparse dimensions/nnz exceed int32")
+        if A.format != "csr" or A.dtype != np.float32 or A.indptr.dtype != np.int32 \
+                or A.indices.dtype != np.int32 or not A.has_canonical_format:
+            raise ValueError("Expected canonical CSR FP32 with int32 indices and offsets")
+        free, _ = cp.cuda.runtime.memGetInfo()
+        available = int(free) + int(cp.get_default_memory_pool().free_bytes())
+        # Leave room for a fresh output and, for SpMV, layout conversion.
+        extra = 4*m*k + (4*(m+n)*k if method == "spmv" else 0)
+        budget = int(.85 * available) - extra
+        _require(0, budget)
+        if A.nnz == 0:
+            run = lambda b: cp.zeros((m, k), dtype=cp.float32)
+        elif method in ("cusparse", "cusparse2", "spmv"):
+            resident = 4*(m+1) + 8*A.nnz
+            _require(resident, budget)
+            sparse = tuple(cp.asarray(t, order="C") for t in (A.indptr, A.indices, A.data))
+            run = _LibraryPlan(cp, self.lib, sparse, m, n, k, method, budget - resident)
+        else:
+            run = self._prepare_kernel(A, k, method, budget)
+
+        def apply(b):
+            if not isinstance(b, cp.ndarray) or b.shape != (n, k) or b.dtype != cp.float32 \
+                    or not b.flags.c_contiguous:
+                raise ValueError(f"Expected contiguous GPU float32 array with shape {(n,k)}")
+            if b.device.id != self.device_id or cp.cuda.Device().id != self.device_id \
+                    or cp.cuda.get_current_stream().ptr != self.stream.ptr:
+                raise RuntimeError("CUDA plans are bound to their original device and stream")
+            return run(b)
+        return apply
+
+    def _prepare_kernel(self, a, k, method, budget):
+        cp = self.xp
+        m, n = a.shape
+        M, N, K = map(np.int32, (m, n, k))
+
+        def upload(*args):
+            return tuple(cp.asarray(x, order="C") for x in args)
+
+        def launch(name, tasks, args):
+            if (tasks+255)//256 > _I32:
+                raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+            self.kernel[name](((tasks+255)//256,), (256,), args)
+
+        if method == "split":
+            starts, dest, ptr, rows = _split(a, k, budget)
+            data = upload(starts, dest, a.indices, a.data)
+            reduce = upload(ptr, rows)
+            parts = cp.empty((int(ptr[-1]), k), dtype=cp.float32)
+            tasks, count = dest.size, rows.size
+
+            def run(b):
+                c = cp.empty((m, k), dtype=cp.float32)
+                launch("split_part", tasks*k, (*data, b, c, parts, np.int32(tasks), K))
+                if count:
+                    launch("split_finish", count*k, (*reduce, parts, c, np.int32(count), K))
+                return c
+            return run
+
+        if method == "bsr":
+            data = upload(*_bsr(a, budget))
+            tasks, dims = ((m+3)//4)*k, (M, N, K)
+        elif method == "sell":
+            data = upload(*_sell(a, budget))
+            tasks, dims = m*k, (M, K)
+        elif method in ("csr", "csr4", "ge_crc"):
+            _require(4*(m+1) + 8*a.nnz, budget)
+            data = upload(a.indptr, a.indices, a.data)
+            tasks = m*k if method == "csr" else m*((k+3)//4)
+            if method == "ge_crc":
+                tasks = m*((k+31)//32)*32  # every partial tile needs a full warp
+            dims = (M, K)
+        else:
+            raise ValueError(method)
+
+        def run(b):
+            c = cp.empty((m, k), dtype=cp.float32)
+            launch(method, tasks, (*data, b, c, *dims))
+            return c
+        return run
