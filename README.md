@@ -2,32 +2,32 @@
 
 面向输入特征的 GPU 稀疏矩阵与稠密矩阵乘自适应加速方法。研究同一稀疏矩阵在多次调用中，何时值得支付格式转换成本，以及算子加速能给多右端项斜投影求解带来多少收益。
 
-**首次使用 RTX 4060 的电脑请从 [GPU 执行任务书](START_4060.md) 开始。** 当前已完成 Apple M4 Pro CPU 原型评测。NVIDIA CUDA 的性能以实际提交的 [4060 实验记录](benchmarks/rtx4060/) 为准。
+**当前任务是 RTX 4060 第二轮复测。** [首轮原始数据](benchmarks/rtx4060/RTX4060_20261214T173400Z-418/)已在 WSL2 的 NVIDIA GeForce RTX 4060 Laptop GPU 上采集。V2 新增行内并行核、校准选核和薄 QR 求解路径，GPU 性能待同机复测。
+
+首轮 168 组多列任务相对 cuSPARSE 默认的总时间几何平均加速为 **1.293×**，相对普通 CSR 为 **0.946×**。多右端项求解中的累计 AV 为 1.531×，但完整求解的区间跨过 1。详细证据见 [首轮统计复核和 V2 数值检查](docs/round1-audit/README.md)。
+
+![RTX 4060 首轮 GPU 结果](docs/round1-audit/rtx4060.png)
 
 | 内容 | 入口 |
 |---|---|
-| 另一台电脑上的 Agent 工作范围、验收与回传 | [AGENTS.md](AGENTS.md) · [START_4060.md](START_4060.md) |
-| 双机分支、首次克隆、结果合并与冲突 | [双机 Git 操作](docs/git-sync.md) |
-| 第 3–6 章方法、基线、计算公式、数据和计时协议 | [实验设计](docs/protocol.md) |
-| 首轮结果解读和下一版优化方向 | [实验分析要求](docs/analysis.md) |
-| Mac 端已有的实测摘要 | [M4 Pro CPU 初步实验](benchmarks/cpu-m4pro/README.md) |
+| 当前 GPU 执行任务 | [第二轮复测任务书](ROUND2_4060.md) · [Agent 协作约定](AGENTS.md) |
+| 双机同步 | [Git 分支和合并](docs/git-sync.md) · [实验归档](benchmarks/rtx4060/) |
+| 首轮协议和环境 | [首轮运行说明](START_4060.md) · [第 3–6 章实验设计](docs/protocol.md) |
+| 结果分析 | [分析要求](docs/analysis.md) · [CPU 早期实验](benchmarks/cpu-m4pro/README.md) |
 
-## 在 RTX 4060 上运行
+## 在原 RTX 4060 工作区复测
 
-在 Linux 或 Windows 的 WSL2 Ubuntu 中打开终端。以下示例假定已有 Git、Python 3.11 或 3.12、venv、C++17 编译器，且 NVIDIA 驱动支持 CUDA 12.x。已配置其他 CUDA 版本时按[任务书](START_4060.md)选择匹配的 CuPy 包。
+在此前跑通 CUDA 的 Linux 或 WSL2 Ubuntu 工作区中，确认无未保存改动并激活原环境。新电脑可先参照 [首次配置](START_4060.md) 准备依赖。
 
 ```bash
-git clone --branch rtx4060 https://github.com/jiuxiyan/adaptive-spmm.git
-cd adaptive-spmm
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -r requirements.txt 'cupy-cuda12x[ctk]'
-python3 execute_4060.py
+git switch rtx4060
+git fetch origin
+git merge --ff-only origin/rtx4060
+git merge --ff-only origin/main
+python3 execute_round2.py
 ```
 
-入口会依次执行 CUDA 真机测试、小规模试跑、公开数据校验、独立校准、完整算子对比、斜投影求解与数据复核。它会记录源代码的 Git 提交和校验和。缺少 CUDA 时任务中止。正式结果和本机诊断分开存放，执行程序不会自动推送。
-
-要提交结果，使用 [结果导出与回传步骤](START_4060.md#4-导出并同步)，只暂存经校验和人工检查的本次实验目录。仓库为公开仓库，下载无需写权限，推送须使用有权限的 GitHub 账号。
+新入口会执行强制 GPU 单测、试跑、校准、20 个矩阵的算子实验、交叉求解实验和诊断。没有 GPU 时不会回退到 CPU。实验记录与错误日志分开，执行程序不会自动推送。按[第二轮复测任务书](ROUND2_4060.md)使用对应的校验、导出和回传命令。首轮重现实验可检出被测提交 `a9fcf74`。
 
 ## 在 Mac 或普通 Linux 机器上检查
 
@@ -51,4 +51,4 @@ CPU 完整实验用 `python3 run.py all --backend cpu --out results/cpu --trials
 | 第 5 章 | 与通用库、固定强核及消融方法相比表现如何？ | [公开矩阵](spmm/public_data.py)、[计时](spmm/experiment.py)、[汇总](spmm/stats.py) |
 | 第 6 章 | 式（3.12）中的 AV 能加速多少，收益能否传递给完整求解？ | [投影求解器](spmm/projection.py)、[应用实验](spmm/application.py)、[单步校验](spmm/check_projection.py) |
 
-全量实验生成原始 CSV、JSON、Markdown 和可离线查看的 HTML。运行 `python3 report.py <结果目录>` 可从已有记录重建报告。项目没有捆绑第三方数据，来源及校验方式见[实验设计](docs/protocol.md)。
+第二轮生成原始 CSV、JSON 及 Markdown，详见 [复测协议](ROUND2_4060.md)。第一轮另生成交互 HTML，运行 `python3 report.py <结果目录>` 可从已有记录重建报告。项目没有捆绑第三方数据，来源及校验方式见[实验设计](docs/protocol.md)。

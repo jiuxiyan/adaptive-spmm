@@ -1,9 +1,11 @@
 # RTX 4060 实验归档
 
+首轮见 [RTX4060_20261214T173400Z-418](RTX4060_20261214T173400Z-418/)，解释以[复核报告](../../docs/round1-audit/README.md)为准。第二轮运行和回传按 [ROUND2_4060.md](../../ROUND2_4060.md) 执行。
+
 每轮生成一个 `RTX4060_<UTC时间>-<进程号>` 子目录。先查看其中的 `provenance.json`、`summary.md` 和 `analysis.md`。没有实验子目录时表示尚无回传的正式 GPU 结果。
 
 - `verified` 表示设备、覆盖度、源码状态和自动检查通过。
 - `review` 表示有待检查的变化、跳过或数值问题。保留原始数据和异常说明。
 - `incomplete` 的本地诊断不进入此目录。
 
-实际执行和导出请读 [START_4060.md](../../START_4060.md)。Mac 复核方法见[双机同步](../../docs/git-sync.md)。CPU 保留的历史摘要在[独立目录](../cpu-m4pro/)。
+复现第一轮请读 [START_4060.md](../../START_4060.md)。Mac 复核方法见[双机同步](../../docs/git-sync.md)。CPU 保留的历史摘要在[独立目录](../cpu-m4pro/)。
