@@ -83,7 +83,7 @@ def validate(folder,smoke=False):
                 gpu=device['device'])
 
 
-def solver_audit(folder,smoke,device,protocol,reference,differences,summary):
+def solver_audit(folder,smoke,device,protocol,reference,differences,summary,extra_systems=None):
     s=json.loads((folder/'solve_run.json').read_text(encoding='utf8'))
     systems=protocol.SYSTEMS[:2] if smoke else protocol.SYSTEMS
     rhs=(4,) if smoke else protocol.RHS
@@ -96,6 +96,8 @@ def solver_audit(folder,smoke,device,protocol,reference,differences,summary):
               'incorrect solver protocol')
     if not smoke:
         prev=json.loads((reference/'solve_run.json').read_text())['matrices']
+        if extra_systems:
+            prev.update(extra_systems)
         differences.extend('solve/'+k for k,v in s['matrices'].items() if prev.get(k)!=v)
     failures=0
     for file,n in [('solve_raw',s['rounds']),('solve_diagnostics',s['diagnostic_rounds'])]:
