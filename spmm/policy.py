@@ -13,6 +13,11 @@ def initial(f,k):
 
 
 def prepare(backend,A,k,method,reuse):
+    if method in ('adaptive_v3','width_v3','budget_v3','v3_no_new'):
+        table = backend.v3_legacy if method=='v3_no_new' else backend.v3
+        choice = table.select(A,k,reuse,method)
+        # Do not silently relabel a fallback as a measured selected kernel.
+        return choice,backend.prepare(A,k,choice)
     if method=='width_only':
         choice='csr4' if k>=64 else 'csr'
         return choice,backend.prepare(A,k,choice)

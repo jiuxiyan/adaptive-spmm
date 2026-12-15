@@ -51,7 +51,8 @@ def run(backend,folder,phase='test',rounds=5,widths=(1,4,16,32,64),counts=(1,8,3
             methods+=['adaptive','no_cost','no_width']
     if inputs is None:
         inputs=datasets.calibration() if phase=='cal' else datasets.tests(public)
-    adaptive=('adaptive','no_cost','no_width','adaptive_v2','v2_no_warp','width_only')
+    adaptive=('adaptive','no_cost','no_width','adaptive_v2','v2_no_warp','width_only',
+              'adaptive_v3','width_v3','budget_v3','v3_no_new')
     warm,windows,reps=event_protocol or (0,1,10)
     rows=[]; matrices=[]; events=[]; skips=[]
     rng=random.Random(127)
