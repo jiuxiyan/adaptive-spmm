@@ -47,7 +47,7 @@ def export(base,dest=DEST):
             raise ValueError('Review status missing')
         if state['status']=='review':
             p=work/'summary.md'
-            p.write_text('> **待复核** 本轮有待检查项目，详见 provenance.json。\n\n'+p.read_text())
+            p.write_text('> **待复核 · review** 本轮有待检查项目，详见 provenance.json。\n\n'+p.read_text())
         work.rename(target)
     return target
 
