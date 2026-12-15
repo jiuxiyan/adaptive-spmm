@@ -1,0 +1,63 @@
+{
+  "backend": "cuda",
+  "device": {
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "compute_capability": "89",
+    "device_id": 0,
+    "gpu_bytes": 8585216000,
+    "cupy": "14.2.0",
+    "driver": 12070,
+    "cuda_runtime": 12090,
+    "cusparse": 12510,
+    "cusparse_lib": "libcusparse.so.12",
+    "ge_crc": "Independent CRC only, GE-SpMM Algorithm 2, arXiv:2007.03179. No CWM.",
+    "cusparse_calls": {
+      "cusparse": "cusparseSpMM DEFAULT",
+      "cusparse2": "cusparseSpMM CSR_ALG2",
+      "spmv": "column loop cusparseSpMV DEFAULT incl. layout"
+    },
+    "dtype": "float32",
+    "layout": "C",
+    "split_max_nnz": 128
+  },
+  "methods": [
+    "csr",
+    "split",
+    "bsr",
+    "sell",
+    "cusparse",
+    "spmv",
+    "csr4",
+    "cusparse2",
+    "ge_crc",
+    "warp_row",
+    "adaptive",
+    "adaptive_v2",
+    "v2_no_warp",
+    "width_only"
+  ],
+  "rounds": 9,
+  "dense_seed": "42+k",
+  "order_seed": 127,
+  "widths": [
+    1,
+    4,
+    16,
+    32,
+    64
+  ],
+  "counts": [
+    1,
+    8,
+    32
+  ],
+  "precision": "FP32",
+  "timing": "sync before + plan then N calls alternating two B buffers + sync",
+  "phase": "test",
+  "public": true,
+  "event_protocol": {
+    "warmup": 8,
+    "windows": 3,
+    "calls_per_window": 64
+  }
+}

@@ -1,0 +1,247 @@
+{
+  "calibration_wall_seconds": 20.522712406999972,
+  "routes": [
+    {
+      "k": 1,
+      "reuse": 8,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 1,
+      "reuse": 16,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 1,
+      "reuse": 32,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "warp_row",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 4,
+      "reuse": 8,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 4,
+      "reuse": 16,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 4,
+      "reuse": 32,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 16,
+      "reuse": 8,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "warp_row",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 16,
+      "reuse": 16,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "warp_row",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 16,
+      "reuse": 32,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "warp_row",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 32,
+      "reuse": 8,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 32,
+      "reuse": 16,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 32,
+      "reuse": 32,
+      "cal_tiny": "csr",
+      "cal_random": "csr4",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 64,
+      "reuse": 8,
+      "cal_tiny": "csr4",
+      "cal_random": "csr4",
+      "cal_hubs": "cusparse2",
+      "cal_clumps": "csr4"
+    },
+    {
+      "k": 64,
+      "reuse": 16,
+      "cal_tiny": "csr4",
+      "cal_random": "csr4",
+      "cal_hubs": "cusparse",
+      "cal_clumps": "csr4"
+    },
+    {
+      "k": 64,
+      "reuse": 32,
+      "cal_tiny": "csr4",
+      "cal_random": "csr4",
+      "cal_hubs": "cusparse",
+      "cal_clumps": "csr4"
+    }
+  ],
+  "no_warp": [
+    {
+      "k": 1,
+      "reuse": 8,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 1,
+      "reuse": 16,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 1,
+      "reuse": 32,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 4,
+      "reuse": 8,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 4,
+      "reuse": 16,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 4,
+      "reuse": 32,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 16,
+      "reuse": 8,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 16,
+      "reuse": 16,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 16,
+      "reuse": 32,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 32,
+      "reuse": 8,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 32,
+      "reuse": 16,
+      "cal_tiny": "csr",
+      "cal_random": "csr",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 32,
+      "reuse": 32,
+      "cal_tiny": "csr",
+      "cal_random": "csr4",
+      "cal_hubs": "csr",
+      "cal_clumps": "csr"
+    },
+    {
+      "k": 64,
+      "reuse": 8,
+      "cal_tiny": "csr4",
+      "cal_random": "csr4",
+      "cal_hubs": "cusparse2",
+      "cal_clumps": "csr4"
+    },
+    {
+      "k": 64,
+      "reuse": 16,
+      "cal_tiny": "csr4",
+      "cal_random": "csr4",
+      "cal_hubs": "cusparse",
+      "cal_clumps": "csr4"
+    },
+    {
+      "k": 64,
+      "reuse": 32,
+      "cal_tiny": "csr4",
+      "cal_random": "csr4",
+      "cal_hubs": "cusparse",
+      "cal_clumps": "csr4"
+    }
+  ]
+}

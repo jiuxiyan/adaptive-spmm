@@ -1,0 +1,33 @@
+{
+  "run_id": "RTX4060_R2_20261215T032522Z-418",
+  "status": "verified",
+  "protocol": "round2",
+  "python": "3.12.3",
+  "system": "WSL2",
+  "git_head": "35cdd91e7b16d1e9d78b303f9e420139fd1ce32e",
+  "git_dirty": false,
+  "sources_tracked": true,
+  "source_sha256": "d032655871b447b4a1625867c3e3a2f612d63f07a38d5295c9d5131524519a8c",
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "gpu_bytes": 8585216000,
+  "cupy": "14.2.0",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "cuda_runtime": 12090,
+  "cuda_driver": 12070,
+  "counts": {
+    "cal_events": 200,
+    "cal_timings": 5400,
+    "test_events": 1000,
+    "test_timings": 37800,
+    "solve_raw": 1440,
+    "solve_diagnostics": 480
+  },
+  "input_changes": [],
+  "skips": 0,
+  "unconverged": 0,
+  "git_head_end": "35cdd91e7b16d1e9d78b303f9e420139fd1ce32e",
+  "git_dirty_end": false,
+  "sources_tracked_end": true,
+  "source_sha256_end": "d032655871b447b4a1625867c3e3a2f612d63f07a38d5295c9d5131524519a8c"
+}
