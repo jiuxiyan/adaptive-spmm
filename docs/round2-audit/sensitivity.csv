@@ -1,0 +1,10 @@
+baseline,target,csr_setup_factor,free_call_ceiling,status,required_csr_call_speedup,check_speedup
+cusparse,1.500000,1.000000,2.689815,finite,1.218384,1.500000
+cusparse,1.500000,0.750000,3.586420,finite,0.857847,1.500000
+cusparse,1.500000,0.500000,5.379630,finite,0.641190,1.500000
+cusparse,2.000000,1.000000,2.689815,finite,3.112635,2.000000
+cusparse,2.000000,0.750000,3.586420,finite,1.624512,2.000000
+cusparse,2.000000,0.500000,5.379630,finite,1.032221,2.000000
+width_only,2.000000,1.000000,1.922141,unattainable_at_this_setup,,
+width_only,2.000000,0.750000,2.562855,finite,5.188670,2.000000
+width_only,2.000000,0.500000,3.844282,finite,2.054299,2.000000
