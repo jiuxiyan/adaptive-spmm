@@ -34,6 +34,8 @@ def native():
         fn.restype = None
     lib.heavy_rows.argtypes=[ct.c_int,ct.c_void_p]
     lib.heavy_rows.restype=ct.c_int
+    lib.signature4.argtypes=[ct.c_int,ct.c_void_p,ct.c_void_p,ct.c_void_p]
+    lib.signature4.restype=ct.c_int
     native._lib=lib
     return lib
 

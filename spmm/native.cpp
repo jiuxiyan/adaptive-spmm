@@ -171,3 +171,43 @@ extern "C" int heavy_rows(int m, const i32* p) {
     // CV >= 1.5 <=> m * sum(length^2) >= (1 + 1.5^2) * nnz^2
     return mx>=256 && double(m)*squares>=3.25*double(p[m])*p[m];
 }
+
+// R4. One contiguous pass over row pointers. Probe <=128 stratified row
+// pairs, at most eight positions per pair. No dense or per-row allocation.
+// Return the integer class for the runtime hot path. Optional diagnostics
+// are written only when the caller asks for a persisted feature record.
+extern "C" int signature4(int m, const i32* p, const i32* j, double* out) {
+    int longest=0;
+    idx spill=0;
+    for (int r=0;r<m;r++) {
+        const int len=p[r+1]-p[r];
+        longest=std::max(longest,len);
+        spill+=std::max(0,len-128);
+    }
+    const idx nnz=p[m];
+    const int pairs=m/2, count=min(pairs,128);
+    int equal=0, samples=0, narrow=0, active=0;
+    for(int s=0;s<count;s++){
+        int r=2*int((idx(2*s+1)*pairs)/(2*count));
+        int l=p[r], b=p[r+1], e=p[r+2];
+        int n=min(8,std::max(b-l,e-b));
+        for (int i=0;i<n;i++) {
+            if (i<b-l && i<e-b && j[l+i]==j[b+i]) equal++;
+        }
+        samples+=n;
+        if (b>l) { active++; narrow+=j[b-1]-j[l]<1024; }
+        if (e>b) { active++; narrow+=j[e-1]-j[b]<1024; }
+    }
+    if (out) {
+        out[0]=double(spill);
+        out[1]=samples?double(equal)/samples:0.;
+        out[2]=active?double(narrow)/active:0.;
+    }
+    if (nnz<65536) return 0;
+    if (longest>=4096) return 1;
+    if (longest>=256 && 100*spill>=nnz) return 2;
+    if (samples && 2*equal>=samples) return 3;
+    if (nnz<=8*idx(m)) return active && 2*narrow>=active?4:5;
+    if (nnz>=28*idx(m)) return 6;
+    return 7;
+}

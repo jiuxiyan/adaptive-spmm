@@ -13,6 +13,10 @@ def initial(f,k):
 
 
 def prepare(backend,A,k,method,reuse):
+    if method in ('adaptive_v4','width_v4','budget_v4','v4_no_new','v4_custom'):
+        table=backend.v4_tables[method]
+        choice=table.select(A,k,reuse,method)
+        return choice,backend.prepare(A,k,choice)
     if method in ('adaptive_v3','width_v3','budget_v3','v3_no_new'):
         table = backend.v3_legacy if method=='v3_no_new' else backend.v3
         choice = table.select(A,k,reuse,method)
