@@ -41,19 +41,26 @@ def check(y,ref,scale):
     return rel,scaled
 
 
-def run(backend,folder,phase='test',rounds=5,widths=(1,4,16,32,64),counts=(1,8,32),public=True):
+def run(backend,folder,phase='test',rounds=5,widths=(1,4,16,32,64),counts=(1,8,32),public=True,
+        methods=None,inputs=None,event_protocol=None):
     folder=Path(folder)
     folder.mkdir(parents=True,exist_ok=True)
-    methods=list(backend.methods)+['v0']
-    if phase!='cal':
-        methods+=['adaptive','no_cost','no_width']
-    inputs=datasets.calibration() if phase=='cal' else datasets.tests(public)
+    if methods is None:
+        methods=list(backend.methods)+['v0']
+        if phase!='cal':
+            methods+=['adaptive','no_cost','no_width']
+    if inputs is None:
+        inputs=datasets.calibration() if phase=='cal' else datasets.tests(public)
+    adaptive=('adaptive','no_cost','no_width','adaptive_v2','v2_no_warp','width_only')
+    warm,windows,reps=event_protocol or (0,1,10)
     rows=[]; matrices=[]; events=[]; skips=[]
     rng=random.Random(127)
     meta=dict(backend=backend.name,device=backend.metadata(),methods=methods,rounds=rounds,
               dense_seed="42+k",order_seed=127,widths=widths,counts=counts,precision='FP32',
               timing='sync before + plan then N calls alternating two B buffers + sync',
               phase=phase,public=public)
+    if event_protocol:
+        meta['event_protocol']=dict(warmup=warm,windows=windows,calls_per_window=reps)
     (folder/f'{phase}_run.json').write_text(json.dumps(meta,indent=2))
     for name,A in inputs:
         m,n=A.shape
@@ -71,15 +78,20 @@ def run(backend,folder,phase='test',rounds=5,widths=(1,4,16,32,64),counts=(1,8,3
             errors={}
             for method in methods:
                 try:
-                    for count in (counts if method in ('adaptive','no_cost','no_width') else [counts[-1]]):
+                    for count in (counts if method in adaptive else [counts[-1]]):
                         path,plan=policy.prepare(backend,A,k,method,count)
                         for i in range(2):
                             diff=check(backend.host(plan(B[i])),refs[i],scales[i])
                             key=(method,path)
                             errors[key]=tuple(max(a,b) for a,b in zip(diff,errors.get(key,(0,0))))
-                        if backend.name=='cuda' and method not in ('v0','adaptive','no_cost','no_width'):
-                            events.append(dict(matrix=name,k=k,method=method,
-                                               device_ms=backend.event_ms(lambda:plan(B[0]),10)))
+                        if backend.name=='cuda' and method not in adaptive and method!='v0':
+                            for _ in range(warm):
+                                plan(B[0])
+                            intervals=[backend.event_ms(lambda:plan(B[0]),reps) for _ in range(windows)]
+                            event=dict(matrix=name,k=k,method=method,device_ms=float(np.median(intervals)))
+                            if event_protocol:
+                                event['windows_ms']=json.dumps(intervals)
+                            events.append(event)
                         del plan
                     valid.append(method)
                 except MemoryError as e:
