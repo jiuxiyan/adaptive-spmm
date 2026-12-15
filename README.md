@@ -2,15 +2,17 @@
 
 面向输入特征的 GPU 稀疏矩阵与稠密矩阵乘自适应加速方法。研究同一稀疏矩阵在多次调用中，何时值得支付格式转换成本，以及算子加速能给多右端项斜投影求解带来多少收益。
 
-**当前任务是 RTX 4060 第三轮复测。** [第二轮原始数据](benchmarks/rtx4060/RTX4060_R2_20261215T032522Z-418/)已经通过核验。V2 在 240 组多列任务上，含准备总时间相对默认 cuSPARSE 为 **1.411×**，相对仅按列宽选核为 **1.009×**。固定 SVD 时，斜投影中的 AV 为 **1.562×**，完整求解为 **1.030×**。
+**当前任务是 RTX 4060 第四轮复测。** 保留原 24 个算子输入，新增 4 个真实网络和 3 个合成矩阵，最大 1,088,092 行。稠密列宽扩至 128。斜投影加入 200,704 行的求解系统。V4 的 GPU 结果尚待实测。
 
-第三轮的自研核目标为 **1.5×**，力争超过 **2×**。自适应调度的目标为 **2×**，重点比较拥有相同候选的列宽基线。V3 已加入向量化和长行协作核、一次打包上传、特征与复用分档、GPU 薄 QR 配合 CPU 小矩阵求解。GPU 效果待第三轮同机复测。[第二轮复核](docs/round2-audit/README.md) · [首轮复核](docs/round1-audit/README.md)
+[第三轮原始记录](benchmarks/rtx4060/RTX4060_R3_20261215T101134Z-421/)已通过核验。在 288 个多列组合中，Tile、Stripe 相对默认 cuSPARSE 的含准备加速分别为 **1.805×** 和 **1.705×**。V3 整体为 **1.896×**，相对具有相同候选的列宽策略为 **1.027×**。斜投影的组合加速为 **2.146×**，固定混合求解路径后仅换乘法为 **1.049×**。
 
-![第二轮实测与第三轮优化空间](docs/round2-audit/rtx4060.png)
+[第三轮复核](docs/round3-audit/README.md) · [大规模输入与内存](docs/round3-audit/large_inputs.md) · [第四轮求解器](docs/round3-audit/guarded.md) · [第二轮复核](docs/round2-audit/README.md) · [首轮复核](docs/round1-audit/README.md)
+
+![第三轮 RTX 4060 实测](docs/round3-audit/rtx4060.png)
 
 | 内容 | 入口 |
 |---|---|
-| 当前 GPU 执行任务 | [第三轮复测任务书](ROUND3_4060.md) · [Agent 协作约定](AGENTS.md) |
+| 当前 GPU 执行任务 | [第四轮复测任务书](ROUND4_4060.md) · [Agent 协作约定](AGENTS.md) |
 | 双机同步 | [Git 分支和合并](docs/git-sync.md) · [实验归档](benchmarks/rtx4060/) |
 | 首轮协议和环境 | [首轮运行说明](START_4060.md) · [第 3–6 章实验设计](docs/protocol.md) |
 | 结果分析 | [分析要求](docs/analysis.md) · [CPU 早期实验](benchmarks/cpu-m4pro/README.md) |
@@ -24,10 +26,10 @@ git switch rtx4060
 git fetch origin
 git merge --ff-only origin/rtx4060
 git merge --ff-only origin/main
-python3 execute_round3.py
+python3 execute_round4.py
 ```
 
-新入口会执行强制 GPU 单测、试跑、12 个矩阵的校准、24 个矩阵的算子实验、交叉求解实验和独立图回放诊断。没有 GPU 时不会回退到 CPU。实验记录与错误日志分开，执行程序不会自动推送。按[第三轮复测任务书](ROUND3_4060.md)使用对应的校验、导出和回传命令。首轮和第二轮复现分别检出被测提交 `a9fcf74` 与 `35cdd91`。
+新入口会执行强制 GPU 单测、试跑、20 个输入的独立校准、31 个矩阵的算子实验、5 个求解系统的交叉对照和诊断。没有 GPU 时不会回退到 CPU。实验记录与错误日志分开，执行程序不会自动推送。按[第四轮复测任务书](ROUND4_4060.md)使用对应的校验、导出和回传命令。前三轮复现分别检出被测提交 `a9fcf74`、`35cdd91` 和 `5c98ac9`。
 
 ## 在 Mac 或普通 Linux 机器上检查
 
@@ -47,8 +49,8 @@ CPU 完整实验用 `python3 run.py all --backend cpu --out results/cpu --trials
 | 章节 | 要回答的问题 | 主要代码 |
 |---|---|---|
 | 第 3 章 | 哪类输入适合行划分、长行分段、分块或切片？ | [CUDA 核](spmm/cuda_kernels.cu)、[CUDA 接口](spmm/cuda_backend.py)、[CPU 实现](spmm/native.cpp) |
-| 第 4 章 | 宽度、准备开销和复用次数会改变选核结果吗？ | [V3 调度](spmm/dispatch_v3.py)、[计划缓存](spmm/policy.py) |
-| 第 5 章 | 与通用库、固定强核及消融方法相比表现如何？ | [公开矩阵](spmm/public_data.py)、[计时](spmm/experiment.py)、[第三轮统计](spmm/round3_report.py)、[常驻诊断](spmm/resident.py) |
+| 第 4 章 | 宽度、准备开销和复用次数会改变选核结果吗？ | [V4 调度](spmm/dispatch_v4.py)、[计划缓存](spmm/policy.py) |
+| 第 5 章 | 与通用库、固定强核及消融方法相比表现如何？ | [大矩阵](spmm/large_inputs.py)、[分块校验与计时](spmm/bounded.py)、[第四轮统计](spmm/round4_report.py) |
 | 第 6 章 | 式（3.12）中的 AV 能加速多少，收益能否传递给完整求解？ | [投影求解器](spmm/projection.py)、[应用实验](spmm/application.py)、[单步校验](spmm/check_projection.py) |
 
-后两轮生成原始 CSV、JSON 及 Markdown，详见[第二轮协议](ROUND2_4060.md)和[第三轮协议](ROUND3_4060.md)。第一轮另生成交互 HTML，运行 `python3 report.py <结果目录>` 可从已有记录重建报告。项目没有捆绑第三方数据，来源及校验方式见[实验设计](docs/protocol.md)。
+第二轮起生成原始 CSV、JSON 及 Markdown，详见[第二轮协议](ROUND2_4060.md)、[第三轮协议](ROUND3_4060.md)和[第四轮协议](ROUND4_4060.md)。第一轮另生成交互 HTML，运行 `python3 report.py <结果目录>` 可从已有记录重建报告。项目没有捆绑第三方数据，来源及校验方式见[实验设计](docs/protocol.md)。

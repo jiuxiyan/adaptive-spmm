@@ -4,7 +4,7 @@
 
 ## 当前任务优先级
 
-前两轮 4060 数据已归档。当前使用 [第三轮任务书](ROUND3_4060.md)，运行 `python3 execute_round3.py`，用 `python3 -m spmm.round3_verify 结果目录` 验证和 `python3 scripts/export_round3.py 运行目录` 导出。自研核目标 1.5×，力争超过 2×。自适应调度目标 2×，用共享同批候选的 width_v3 作主对照，并同时列出旧 width_only 和 cuSPARSE。报告旧 20 和新 4 组的表现，保留未达标案例。不要将 CPU 核验、事后最快或图回放当作含准备的实际提速。第一、二轮命令仅供复现。
+前三轮 4060 记录已归档。当前使用 [第四轮任务书](ROUND4_4060.md)，运行 `python3 execute_round4.py`，用 `python3 -m spmm.round4_verify 结果目录` 验证和 `python3 scripts/export_round4.py 运行目录` 导出。保留 24 个原测试输入，另测 7 个大矩阵和 128 列，分开报告新旧子集。自研核目标 1.5×，调度独立贡献相对同一批候选的 width_v4 目标 2×，整体对 cuSPARSE 单列。V4 可选用库实现，须报告选库次数和禁用库的消融。旧版本命令仅供复现。
 
 ## 运行实验时
 
@@ -24,7 +24,7 @@ Mac 端使用 `main`，先拉取并复核 GPU 分支的代码和记录。基线�
 ```bash
 git status --short --branch
 python3 -m unittest discover -s tests -v
-python3 -m spmm.round3_verify "benchmarks/rtx4060/$RUN_ID"
+python3 -m spmm.round4_verify "benchmarks/rtx4060/$RUN_ID"
 ```
 
-最后一条只用于已导出的完整 GPU 记录，先将 RUN_ID 设为实际第三轮目录名。详细命令和异常处理见任务书。
+最后一条只用于已导出的完整 GPU 记录，先将 RUN_ID 设为实际第四轮目录名。详细命令和异常处理见任务书。
