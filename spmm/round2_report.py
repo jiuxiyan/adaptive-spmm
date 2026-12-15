@@ -12,7 +12,7 @@ from .datasets import PUBLIC
 from .holdout import NAMES, SOURCES
 
 
-def _read(path, solver=False):
+def _read(path, solver=False, modes=('svd','qr')):
     groups = defaultdict(lambda: defaultdict(dict))
     with path.open(encoding='utf8', newline='') as f:
         for r in csv.DictReader(f):
@@ -23,7 +23,7 @@ def _read(path, solver=False):
             if trial in groups[key][name]:
                 raise ValueError(f'Duplicate trial in {path.name}: {key}, {name}, {trial}')
             if solver:
-                if ':' not in name or name.split(':')[-1] not in ('svd', 'qr'):
+                if ':' not in name or name.split(':')[-1] not in modes:
                     raise ValueError(f'Unknown solver {name}')
                 r['valid'] = (r['ok'].lower() in ('true', '1') and
                               0 <= float(r.get('residual') or 0) <= 1e-5)

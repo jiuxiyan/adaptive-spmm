@@ -19,12 +19,16 @@ FILES=tuple(f'{phase}_{suffix}' for phase in ('cal','test') for suffix in
 
 
 def export(base,dest=DEST):
+    return export_checked(base,dest,2,FILES,validate)
+
+
+def export_checked(base,dest,version,files,validate):
     src=base/'full'
     state=json.loads(checked(base/'status.json'))
-    if (not re.fullmatch(r'RTX4060_R2_[0-9]{8}T[0-9]{6}Z-[0-9]+',base.name)
-            or state['run_id']!=base.name or state['protocol']!='round2'
+    if (not re.fullmatch(f'RTX4060_R{version}_'+r'[0-9]{8}T[0-9]{6}Z-[0-9]+',base.name)
+            or state['run_id']!=base.name or state['protocol']!=f'round{version}'
             or state['status'] not in ('verified','review') or base.is_symlink() or src.is_symlink()):
-        raise ValueError('Not a completed round 2 run')
+        raise ValueError(f'Not a completed round {version} run')
     target=dest/base.name
     if target.exists() or target.is_symlink():
         raise FileExistsError(target)
@@ -32,7 +36,7 @@ def export(base,dest=DEST):
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         work=Path(tmp)/'checked'
         work.mkdir()
-        for name in FILES:
+        for name in files:
             data=checked(src/name)
             text=data.decode('utf8')
             if name.endswith('.json'):

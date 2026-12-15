@@ -14,19 +14,23 @@ from spmm.round2 import run,dump
 from spmm.round2_verify import validate,needs_review
 
 
-def source_state():
-    paths=sorted(set(sources()+[Path('execute_round2.py'),Path('scripts/export_round2.py')]))
+def source_state(extra=()):
+    paths=sorted(set(sources()+[Path('execute_round2.py'),Path('scripts/export_round2.py')]+list(extra)))
     return dict(**revision(paths),source_sha256=source_digest(paths))
 
 
 def execute():
+    return campaign(2, run, validate, source_state, ('spmm.public_data','spmm.holdout'))
+
+
+def campaign(version, run, validate, source_state, modules):
     os.chdir(ROOT)
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-    name=f'RTX4060_R2_{stamp}-{os.getpid()}'
+    name=f'RTX4060_R{version}_{stamp}-{os.getpid()}'
     base=Path('results')/name
     base.mkdir(parents=True)
     print('Run directory:',base,flush=True)
-    info=dict(run_id=name,status='incomplete',protocol='round2',python=platform.python_version(),
+    info=dict(run_id=name,status='incomplete',protocol=f'round{version}',python=platform.python_version(),
               system='WSL2' if 'microsoft' in platform.release().lower() else platform.system(),
               **source_state())
     try:
@@ -42,7 +46,7 @@ def execute():
         run(backend,base/'smoke',smoke=True)
         validate(base/'smoke',smoke=True)
         # Ensure downloads and shape checks finish before timing the calibration.
-        for module in ('spmm.public_data','spmm.holdout'):
+        for module in modules:
             subprocess.run([sys.executable,'-m',module],check=True)
         run(backend,base/'full')
         measured=validate(base/'full')

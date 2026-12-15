@@ -10,10 +10,10 @@ from .stats import read
 from verify import check_phase, check_solver, invariant
 
 
-def projection_audit(folder):
+def projection_audit(folder,modes=('qr','svd')):
     expected={(m,q,s) for m in ('bcsstk17','sherman3','bar')
               for q,s in ((1,1),(4,4),(8,16),(16,16),(32,32))}
-    for mode in ('qr','svd'):
+    for mode in modes:
         rows=read(folder/f'projection_{mode}.csv')
         keys={(r['matrix'],int(r['q']),int(r['rhs'])) for r in rows}
         invariant(keys==expected and len(rows)==len(keys),'missing or repeated projection')
@@ -22,10 +22,10 @@ def projection_audit(folder):
                       and 0<=float(r['residual_ratio'])<=1+1e-6, 'invalid projection')
 
 
-def event_check(folder,phase,names,widths,windows,skipped):
+def event_check(folder,phase,names,widths,windows,skipped,methods=protocol.CAL):
     rows=read(folder/f'{phase}_events.csv')
     keys={(r['matrix'],int(r['k']),r['method']) for r in rows}
-    expected=set(product(names,widths,protocol.CAL))-skipped
+    expected=set(product(names,widths,methods))-skipped
     invariant(keys==expected and len(rows)==len(keys),'missing or repeated event windows')
     for row in rows:
         times=json.loads(row['windows_ms'])
@@ -76,7 +76,15 @@ def validate(folder,smoke=False):
     for key,warp in [('routes',True),('no_warp',False)]:
         invariant(plans[key]==calibrated(folder,allow_warp=warp).manifest(),
                   'routing table not reproducible from calibration')
-    s=obj('solve_run.json')
+    failures=solver_audit(folder,smoke,device,protocol,protocol.FIRST,differences,summary)
+    if not smoke:
+        projection_audit(folder)
+    return dict(counts=summary,input_changes=differences,skips=skips,unconverged=failures,
+                gpu=device['device'])
+
+
+def solver_audit(folder,smoke,device,protocol,reference,differences,summary):
+    s=json.loads((folder/'solve_run.json').read_text(encoding='utf8'))
     systems=protocol.SYSTEMS[:2] if smoke else protocol.SYSTEMS
     rhs=(4,) if smoke else protocol.RHS
     invariant(s['backend']=='cuda' and s['device']==device and tuple(s['methods'])==protocol.SOLVERS
@@ -87,7 +95,7 @@ def validate(folder,smoke=False):
               and s['reuse_hint']==protocol.HINT and s['ilu_params']==[1e-9,20],
               'incorrect solver protocol')
     if not smoke:
-        prev=json.loads((protocol.FIRST/'solve_run.json').read_text())['matrices']
+        prev=json.loads((reference/'solve_run.json').read_text())['matrices']
         differences.extend('solve/'+k for k,v in s['matrices'].items() if prev.get(k)!=v)
     failures=0
     for file,n in [('solve_raw',s['rounds']),('solve_diagnostics',s['diagnostic_rounds'])]:
@@ -111,10 +119,7 @@ def validate(folder,smoke=False):
                 invariant(0<=float(row['ls_ms'])<=accounted<=float(row['total_ms']),'diagnostic time mismatch')
             failures+=row['ok']!='True'
         summary[file]=len(rows)
-    if not smoke:
-        projection_audit(folder)
-    return dict(counts=summary,input_changes=differences,skips=skips,unconverged=failures,
-                gpu=device['device'])
+    return failures
 
 
 def needs_review(info):
