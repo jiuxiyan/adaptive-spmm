@@ -23,7 +23,7 @@ def digest(A):
 
 def write_rows(path,rows):
     with open(path,'w',encoding='utf8',newline='') as f:
-        w=csv.DictWriter(f,fieldnames=list(rows[0]))
+        w=csv.DictWriter(f,fieldnames=list(rows[0]),lineterminator='\n')
         w.writeheader()
         w.writerows(rows)
 
