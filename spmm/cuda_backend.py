@@ -16,12 +16,47 @@ from scipy.sparse import csr_matrix
 _I32 = np.iinfo(np.int32).max
 _SEGMENT = 128
 _NAMES = ("csr", "csr4", "bsr", "sell", "split_part", "split_finish", "ge_crc", "warp_row")
+_V3_NAMES = ("tile", "stripe")
 _SOURCE = Path(__file__).with_name("cuda_kernels.cu")
 
 
 def _require(size, limit):
     if size > limit:
         raise MemoryError(f"CUDA plan needs up to {size:,} bytes, budget {limit:,}")
+
+
+def _packet_offsets(a):
+    """128-byte aligned CSR sections. Return offsets and total in 32-bit words."""
+    indices = (a.indptr.size + 31) & ~31
+    values = indices + ((a.nnz + 31) & ~31)
+    return indices, values, values + a.nnz
+
+
+def _pack_into(buf, a, indices, values):
+    # Integer view keeps FP32 bit patterns intact. Clear the alignment gaps.
+    buf[:a.indptr.size] = a.indptr
+    buf[a.indptr.size:indices] = 0
+    buf[indices:indices+a.nnz] = a.indices
+    buf[indices+a.nnz:values] = 0
+    buf[values:] = a.data.view(np.int32)
+
+
+def _unpack(buf, a, indices, values):
+    return buf[:a.indptr.size], buf[indices:indices+a.nnz], buf[values:].view(np.float32)
+
+
+def _upload_packet(cp, a, layout):
+    """One host staging allocation and one transfer per fresh plan."""
+    indices, values, words = layout
+    host = np.frombuffer(cp.cuda.alloc_pinned_memory(4*words), dtype=np.int32, count=words)
+    _pack_into(host, a, indices, values)
+    # Never mutate the private staging array after enqueue. CuPy 14.2 holds
+    # it until the copy event completes, even when a plan is dropped early.
+    # https://github.com/cupy/cupy/blob/v14.2.0/cupy/_core/core.pyx#L3077-L3102
+    # The plan uses this same stream. The benchmark synchronizes at the end
+    # of preparation, so the full transfer remains in the measured interval.
+    device = cp.asarray(host, order="C", blocking=False)
+    return _unpack(device, a, indices, values)
 
 
 def _sell(a, budget):
@@ -188,6 +223,8 @@ class CUDA:
     methods = ("csr", "split", "bsr", "sell", "cusparse", "spmv", "csr4", "cusparse2", "ge_crc")
     # New protocols opt in explicitly. Keep the original nine-way grid intact.
     extra_methods = ("warp_row",)
+    v3_methods = _V3_NAMES + ("packed_csr", "packed_csr4")
+    packed_library = ("packed_cusparse",)
 
     def __init__(self):
         try:
@@ -199,9 +236,11 @@ class CUDA:
         self.xp = cp
         self.device_id = cp.cuda.Device().id
         self.stream = cp.cuda.get_current_stream()
+        properties = cp.cuda.runtime.getDeviceProperties(self.device_id)
+        self._packed_limit = int(properties["totalGlobalMem"]) * 85 // 100
         self.lib = _CuSparse(cp)
         self.module = cp.RawModule(code=_SOURCE.read_text(encoding="utf-8"), options=("--std=c++17",))
-        self.kernel = {name: self.module.get_function(name) for name in _NAMES}
+        self.kernel = {name: self.module.get_function(name) for name in _NAMES + _V3_NAMES}
 
     def metadata(self):
         cp = self.xp
@@ -245,7 +284,8 @@ class CUDA:
         if cp.cuda.Device().id != self.device_id or cp.cuda.get_current_stream().ptr != self.stream.ptr:
             raise RuntimeError("Prepare the plan on the original CUDA device and stream")
         m, n = A.shape
-        if method not in self.methods and method not in self.extra_methods:
+        packed = method in self.v3_methods or method in self.packed_library
+        if not packed and method not in self.methods and method not in self.extra_methods:
             raise ValueError(f"Unknown CUDA method: {method}")
         if not isinstance(k, (int, np.integer)) or min(m, n, k) <= 0:
             raise ValueError("Expected positive dimensions and integer width")
@@ -255,14 +295,29 @@ class CUDA:
         if A.format != "csr" or A.dtype != np.float32 or A.indptr.dtype != np.int32 \
                 or A.indices.dtype != np.int32 or not A.has_canonical_format:
             raise ValueError("Expected canonical CSR FP32 with int32 indices and offsets")
-        free, _ = cp.cuda.runtime.memGetInfo()
-        available = int(free) + int(cp.get_default_memory_pool().free_bytes())
-        # Leave room for a fresh output and, for SpMV, layout conversion.
-        extra = 4*m*k + (4*(m+n)*k if method == "spmv" else 0)
-        budget = int(.85 * available) - extra
+        if packed:
+            # No memGetInfo round trip on every plan. This static ceiling is
+            # independent of *current* free memory. The CuPy allocator still
+            # enforces actual availability, including memory-pool limits.
+            budget = self._packed_limit - 4*m*k
+        else:
+            free, _ = cp.cuda.runtime.memGetInfo()
+            available = int(free) + int(cp.get_default_memory_pool().free_bytes())
+            # Leave room for a fresh output and, for SpMV, layout conversion.
+            extra = 4*m*k + (4*(m+n)*k if method == "spmv" else 0)
+            budget = int(.85 * available) - extra
         _require(0, budget)
         if A.nnz == 0:
             run = lambda b: cp.zeros((m, k), dtype=cp.float32)
+        elif packed:
+            try:
+                run = self._prepare_packed(A, k, method, budget)
+            except cp.cuda.memory.OutOfMemoryError as exc:
+                raise MemoryError("CUDA allocation failed for packed CSR") from exc
+            except cp.cuda.runtime.CUDARuntimeError as exc:
+                if exc.status != 2:  # cudaErrorMemoryAllocation (e.g. pinned staging)
+                    raise
+                raise MemoryError("CUDA staging allocation failed for packed CSR") from exc
         elif method in ("cusparse", "cusparse2", "spmv"):
             resident = 4*(m+1) + 8*A.nnz
             _require(resident, budget)
@@ -280,6 +335,50 @@ class CUDA:
                 raise RuntimeError("CUDA plans are bound to their original device and stream")
             return run(b)
         return apply
+
+    def _prepare_packed(self, a, k, method, budget):
+        cp = self.xp
+        m, n = a.shape
+        layout = _packet_offsets(a)
+        resident = 4*layout[-1]
+        # _LibraryPlan also allocates an input for its workspace query.
+        extra = 4*n*k if method in self.packed_library else 0
+        _require(resident + extra, budget)
+        data = _upload_packet(cp, a, layout)
+        if method in self.packed_library:
+            return _LibraryPlan(cp, self.lib, data, m, n, k, "cusparse",
+                                budget - resident - extra)
+        launch = self._v3_launch(method, data, m, k)
+        shape = (m, k)
+        empty, dtype = cp.empty, cp.float32
+
+        def run(b):
+            c = empty(shape, dtype=dtype)
+            launch(b, c)
+            return c
+        return run
+
+    def _v3_launch(self, method, data, m, k):
+        """Bind CSR and launch geometry once. Inputs and outputs stay dynamic."""
+        if method not in self.v3_methods:
+            raise ValueError(method)
+        name = method.removeprefix("packed_")
+        if name == "stripe":
+            threads = 128
+            blocks = ((m+3)//4)*((k+15)//16)
+        else:
+            threads = 256
+            tasks = m*k if name == "csr" else m*((k+3)//4)
+            blocks = (tasks+threads-1)//threads
+        if blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        grid, block = (blocks,), (threads,)
+        ptr, idx, val = data
+        fn, M, K = self.kernel[name], np.int32(m), np.int32(k)
+
+        def launch(b, c):
+            fn(grid, block, (ptr, idx, val, b, c, M, K))
+        return launch
 
     def _prepare_kernel(self, a, k, method, budget):
         cp = self.xp

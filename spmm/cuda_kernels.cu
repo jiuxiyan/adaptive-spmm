@@ -189,3 +189,155 @@ extern "C" __global__ void ge_crc(const int* ptr, const int* idx, const float* v
     }
     if (col < k) c[row*k + col] = sum;
 }
+
+// Round 3. Keep the legacy host emulator independent of the new CTA barrier.
+// The dedicated V3 emulator supplies the vector type and block primitives.
+#if defined(__CUDACC__) || defined(__CUDACC_RTC__) || defined(SPMM_V3_EMULATOR)
+
+// Adjacent 16-byte dense loads, with two independent chains of FMAs. The
+// input alignment test in tile() is essential for contiguous, offset views.
+template<int V>
+__device__ __forceinline__ void vector_row(const int* __restrict__ ptr,
+                                         const int* __restrict__ idx,
+                                         const float* __restrict__ val,
+                                         const float4* __restrict__ b,
+                                         float4* __restrict__ c, int m, int vectors) {
+    const I t = tid();
+    const int width = V ? V : vectors;
+    const I row = t / width;
+    if (row >= m) return;
+    const int col = int(t - row*width);
+    float4 s = {}, u = {};
+    int p = ptr[row];
+    const int end = ptr[row+1];
+    #pragma unroll 2
+    for (; p <= end-2; p += 2) {
+        const float a0 = val[p], a1 = val[p+1];
+        const float4 x = b[I(idx[p])*width + col];
+        const float4 y = b[I(idx[p+1])*width + col];
+        s.x += a0*x.x; s.y += a0*x.y; s.z += a0*x.z; s.w += a0*x.w;
+        u.x += a1*y.x; u.y += a1*y.y; u.z += a1*y.z; u.w += a1*y.w;
+    }
+    if (p < end) {
+        const float a = val[p];
+        const float4 x = b[I(idx[p])*width + col];
+        s.x += a*x.x; s.y += a*x.y; s.z += a*x.z; s.w += a*x.w;
+    }
+    s.x += u.x; s.y += u.y; s.z += u.z; s.w += u.w;
+    c[t] = s;
+}
+
+extern "C" __global__ void tile(const int* ptr, const int* idx, const float* val,
+                                const float* b, float* c, int m, int k) {
+    if (k == 1) {
+        const I row = tid();
+        if (row >= m) return;
+        float sum = 0;
+        #pragma unroll 4
+        for (I p = ptr[row]; p < ptr[row+1]; ++p)
+            sum += val[p]*b[idx[p]];
+        c[row] = sum;
+        return;
+    }
+    if ((k & 3) != 0 || ((reinterpret_cast<unsigned long long>(b) |
+                          reinterpret_cast<unsigned long long>(c)) & 15ull) != 0) {
+        // The grid has ceil(k/4) threads per row for both mappings.
+        row_tile<4>(ptr, idx, val, b, c, m, k);
+        return;
+    }
+    const float4* x = reinterpret_cast<const float4*>(b);
+    float4* y = reinterpret_cast<float4*>(c);
+    // Strength-reduce row and vector offsets for common power-of-two widths.
+    switch (k) {
+        case 4:  vector_row<1>(ptr,idx,val,x,y,m,1); break;
+        case 16: vector_row<4>(ptr,idx,val,x,y,m,4); break;
+        case 32: vector_row<8>(ptr,idx,val,x,y,m,8); break;
+        case 64: vector_row<16>(ptr,idx,val,x,y,m,16); break;
+        default: vector_row<0>(ptr,idx,val,x,y,m,k/4);
+    }
+}
+
+// Each block processes up to four rows and T columns. Short rows stay
+// warp-local. Long rows are striped over all four warps, then reduced in a
+// fixed order within this block. No segment list, second launch or atomics.
+template<int T>
+__device__ __forceinline__ void stripe_rows(const int* __restrict__ ptr,
+                                           const int* __restrict__ idx,
+                                           const float* __restrict__ val,
+                                           const float* __restrict__ b,
+                                           float* __restrict__ c, int m, int k,
+                                           I base, I col0, float* partial) {
+    constexpr int LIMIT = 128;
+    const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    const I last = (base+4 < m) ? base+4 : m;
+    const I r = base + warp;
+    if (r < last) {
+        const I first = ptr[r], end = ptr[r+1];
+        if (end-first <= LIMIT) {
+            const I col = col0 + (lane % T);
+            float s = 0;
+            if (col < k) {
+                #pragma unroll 4
+                for (I p = first + lane/T; p < end; p += 32/T)
+                    s += val[p]*b[I(idx[p])*k + col];
+            }
+            #pragma unroll
+            for (int delta = 16; delta >= T; delta /= 2)
+                s += __shfl_down_sync(0xffffffffu, s, delta);
+            if (lane < T && col < k) c[r*k+col] = s;
+        }
+    }
+
+    // All paths from here on are block-uniform, including the last CTA.
+    if (ptr[last] - ptr[base] <= LIMIT) return;
+    constexpr int W = T < 8 ? T : 8;
+    constexpr int R = T/W;
+    for (I row = base; row < last; ++row) {
+        const I first = ptr[row], end = ptr[row+1];
+        if (end-first <= LIMIT) continue;
+        float sums[R] = {};
+        #pragma unroll 4
+        for (I p = first + t/W; p < end; p += 128/W) {
+            const float a = val[p];
+            const I offset = I(idx[p])*k;
+            #pragma unroll
+            for (int j=0; j<R; ++j) {
+                const I col = col0 + (lane%W) + j*W;
+                if (col < k) sums[j] += a*b[offset+col];
+            }
+        }
+        #pragma unroll
+        for (int delta=16; delta>=W; delta/=2) {
+            #pragma unroll
+            for (int j=0; j<R; ++j)
+                sums[j] += __shfl_down_sync(0xffffffffu, sums[j], delta);
+        }
+        if (lane < W) {
+            #pragma unroll
+            for (int j=0; j<R; ++j)
+                partial[warp*T + lane + j*W] = sums[j];
+        }
+        __syncthreads();
+        if (t < T && col0+t < k)
+            c[row*k+col0+t] = (partial[t] + partial[T+t]) +
+                              (partial[2*T+t] + partial[3*T+t]);
+        __syncthreads();
+    }
+}
+
+extern "C" __global__ void stripe(const int* ptr, const int* idx, const float* val,
+                                  const float* b, float* c, int m, int k) {
+    // Launch contract: exactly 128 threads and ceil(m/4)*ceil(k/16) blocks.
+    __shared__ float partial[4*16];
+    const unsigned tiles = (unsigned(k)+15u) >> 4;
+    const unsigned group = blockIdx.x / tiles;
+    const I base = I(group)*4, col = I(blockIdx.x - group*tiles)*16;
+    if (base >= m) return;
+    if      (k == 1) stripe_rows<1>(ptr,idx,val,b,c,m,k,base,col,partial);
+    else if (k == 2) stripe_rows<2>(ptr,idx,val,b,c,m,k,base,col,partial);
+    else if (k <= 4) stripe_rows<4>(ptr,idx,val,b,c,m,k,base,col,partial);
+    else if (k <= 8) stripe_rows<8>(ptr,idx,val,b,c,m,k,base,col,partial);
+    else             stripe_rows<16>(ptr,idx,val,b,c,m,k,base,col,partial);
+}
+
+#endif
