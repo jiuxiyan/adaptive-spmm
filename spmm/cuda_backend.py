@@ -17,6 +17,7 @@ _I32 = np.iinfo(np.int32).max
 _SEGMENT = 128
 _NAMES = ("csr", "csr4", "bsr", "sell", "split_part", "split_finish", "ge_crc", "warp_row")
 _V3_NAMES = ("tile", "stripe")
+_V4_NAMES = ("balance", "compact", "balance_merge")
 _SOURCE = Path(__file__).with_name("cuda_kernels.cu")
 
 
@@ -57,6 +58,47 @@ def _upload_packet(cp, a, layout):
     # of preparation, so the full transfer remains in the measured interval.
     device = cp.asarray(host, order="C", blocking=False)
     return _unpack(device, a, indices, values)
+
+
+def _balance_packet(cp, a, k, layout, budget):
+    """Append segment and long-row pairs to a single V3 CSR upload.
+
+    One row of length d>128 contributes ceil(d/128) <= 2d/129 segments.
+    S segments and H long rows require 8*(S+H) bytes of descriptors,
+    at most 124 bytes of alignment and 4*S*k bytes of FP32 workspace.
+    No descriptor or partial sum is allocated per ordinary short row.
+    """
+    indices, values, words = layout
+    rows = np.flatnonzero(np.diff(a.indptr) > _SEGMENT).astype(np.int32)
+    if not rows.size:
+        data = _upload_packet(cp, a, layout)
+        # The no-segment branch still takes valid pointer arguments.
+        return data, data[1], None, data[2], 0, 0
+    lengths = a.indptr[rows+1] - a.indptr[rows]
+    counts = (lengths-1)//_SEGMENT+1
+    segments = int(counts.sum(dtype=np.int64))
+    desc = (words+31) & ~31
+    tail = desc+2*segments
+    total = tail+2*rows.size
+    _require(4*(total+segments*k), budget)
+
+    host = np.frombuffer(cp.cuda.alloc_pinned_memory(4*total), dtype=np.int32, count=total)
+    _pack_into(host[:words], a, indices, values)
+    host[words:desc] = 0
+    table = host[desc:tail].reshape(-1, 2)
+    long_rows = host[tail:].reshape(-1, 2)
+    first = counts.cumsum(dtype=np.int32) - counts
+    long_rows[:, 0] = rows
+    long_rows[:, 1] = first
+    owner = np.repeat(np.arange(rows.size, dtype=np.int32), counts)
+    local = np.arange(segments, dtype=np.int32) - first[owner]
+    table[:, 0] = a.indptr[rows[owner]] + local*_SEGMENT
+    # Avoid signed overflow at the last segment of a near-int32-limit CSR.
+    table[:, 1] = np.minimum(table[:, 0].astype(np.int64)+_SEGMENT, a.indptr[rows[owner]+1])
+    parts = cp.empty((segments, k), dtype=cp.float32)
+    device = cp.asarray(host, order="C", blocking=False)
+    data = _unpack(device[:words], a, indices, values)
+    return data, device[desc:tail], device[tail:], parts, segments, rows.size
 
 
 def _sell(a, budget):
@@ -225,6 +267,7 @@ class CUDA:
     extra_methods = ("warp_row",)
     v3_methods = _V3_NAMES + ("packed_csr", "packed_csr4")
     packed_library = ("packed_cusparse",)
+    v4_methods = ("balance", "compact")
 
     def __init__(self):
         try:
@@ -240,7 +283,7 @@ class CUDA:
         self._packed_limit = int(properties["totalGlobalMem"]) * 85 // 100
         self.lib = _CuSparse(cp)
         self.module = cp.RawModule(code=_SOURCE.read_text(encoding="utf-8"), options=("--std=c++17",))
-        self.kernel = {name: self.module.get_function(name) for name in _NAMES + _V3_NAMES}
+        self.kernel = {name: self.module.get_function(name) for name in _NAMES + _V3_NAMES + _V4_NAMES}
 
     def metadata(self):
         cp = self.xp
@@ -284,7 +327,7 @@ class CUDA:
         if cp.cuda.Device().id != self.device_id or cp.cuda.get_current_stream().ptr != self.stream.ptr:
             raise RuntimeError("Prepare the plan on the original CUDA device and stream")
         m, n = A.shape
-        packed = method in self.v3_methods or method in self.packed_library
+        packed = method in self.v3_methods or method in self.packed_library or method in self.v4_methods
         if not packed and method not in self.methods and method not in self.extra_methods:
             raise ValueError(f"Unknown CUDA method: {method}")
         if not isinstance(k, (int, np.integer)) or min(m, n, k) <= 0:
@@ -344,11 +387,14 @@ class CUDA:
         # _LibraryPlan also allocates an input for its workspace query.
         extra = 4*n*k if method in self.packed_library else 0
         _require(resident + extra, budget)
-        data = _upload_packet(cp, a, layout)
-        if method in self.packed_library:
-            return _LibraryPlan(cp, self.lib, data, m, n, k, "cusparse",
-                                budget - resident - extra)
-        launch = self._v3_launch(method, data, m, k)
+        if method in self.v4_methods:
+            launch = self._v4_launch(method, a, k, layout, budget)
+        else:
+            data = _upload_packet(cp, a, layout)
+            if method in self.packed_library:
+                return _LibraryPlan(cp, self.lib, data, m, n, k, "cusparse",
+                                    budget - resident - extra)
+            launch = self._v3_launch(method, data, m, k)
         shape = (m, k)
         empty, dtype = cp.empty, cp.float32
 
@@ -357,6 +403,43 @@ class CUDA:
             launch(b, c)
             return c
         return run
+
+    def _v4_launch(self, method, a, k, layout, budget):
+        """Groups of four warps, with signed int32 x-grid bounds."""
+        m = a.shape[0]
+        M, K = np.int32(m), np.int32(k)
+        block = (128,)
+        if method == "compact":
+            tasks = ((m+1)//2)*((k+3)//4)
+            blocks = (tasks+127)//128
+            if blocks > _I32:
+                raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+            data = _upload_packet(self.xp, a, layout)
+            fn, grid = self.kernel["compact"], (blocks,)
+            def launch(b, c):
+                fn(grid, block, (*data, b, c, M, K))
+            return launch
+
+        if method != "balance":
+            raise ValueError(method)
+        short_width = 32 if k in (64, 128) else k
+        short_blocks = (m*short_width+127)//128
+        if short_blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        data, table, rows, parts, segments, count = _balance_packet(self.xp, a, k, layout, budget)
+        tiles = (k+31)//32
+        head = (segments*tiles+3)//4
+        finish = (count*tiles+3)//4
+        if max(short_blocks+head, finish) > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        fn, merge = self.kernel["balance"], self.kernel["balance_merge"]
+        grid, last = (short_blocks+head,), (finish,)
+        S, H, R = np.int32(segments), np.int32(head), np.int32(count)
+        def launch(b, c):
+            fn(grid, block, (*data, b, c, M, K, table, parts, S, H))
+            if count:
+                merge(last, block, (rows, parts, c, R, S, K))
+        return launch
 
     def _v3_launch(self, method, data, m, k):
         """Bind CSR and launch geometry once. Inputs and outputs stay dynamic."""

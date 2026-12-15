@@ -341,3 +341,187 @@ extern "C" __global__ void stripe(const int* ptr, const int* idx, const float* v
 }
 
 #endif
+
+// R4. Compact never changes the CSR order. Balance splits only the long
+// rows. It needs at most two kernels per multiply, with no atomic updates.
+#if defined(__CUDACC__) || defined(__CUDACC_RTC__) || defined(SPMM_V4_EMULATOR)
+
+// One group of W threads owns a short row, U columns per thread.
+// A warp therefore covers 32/W rows when k <= 32. For wider common
+// widths, each of its U load instructions covers contiguous columns.
+template<int W, int U>
+__device__ __forceinline__ void short_row(const int* ptr, const int* idx,
+                                          const float* val, const float* b, float* c,
+                                          int m, int k, I task) {
+    const int width = W ? W : k;
+    const I row = task/width;
+    if (row >= m) return;
+    const I start = task-row*width;
+    const I first = ptr[row], end = ptr[row+1];
+    if (end-first > 128) return;  // produced by balance_merge
+    float acc[U] = {};
+    #pragma unroll 4
+    for (I p = first; p < end; ++p) {
+        const I offset = I(idx[p])*k + start;
+        const float a = val[p];
+        #pragma unroll
+        for (int i=0; i<U; ++i)
+            acc[i] += a * b[offset+i*width];
+    }
+    #pragma unroll
+    for (int i=0; i<U; ++i)
+        c[row*k+start+i*width] = acc[i];
+}
+
+// Segment table has two integers per segment [first, end). The long-row
+// table has two integers per row [output row, first segment]. Each warp
+// owns one segment (pass 1) or one long row (pass 2) and up to 32 columns.
+// All 32 lanes participate in every shuffle, even for an incomplete tile.
+template<int W, int U, bool Merge>
+__device__ __forceinline__ void balance_warp(const int* table, const int* idx,
+                                           const float* val, const float* b, float* c,
+                                           int tasks, int segments, int k, I warp) {
+    const I tiles = (I(k)+31)>>5;
+    const I t = k<=32 ? warp : warp/tiles;
+    if (t >= tasks) return;
+    const int lane = threadIdx.x & 31;
+    const I col = (warp-t*tiles)*32 + lane%W;
+    const I row = Merge ? table[2*t] : t;
+    const I begin = table[2*t+(Merge ? 1 : 0)];
+    const I end = Merge ? (t+1 < tasks ? table[2*t+3] : segments) : table[2*t+1];
+    float acc[U] = {};
+    #pragma unroll 2
+    for (I p=begin+lane/W; p<end; p+=32/W) {
+        const I source = Merge ? p : idx[p];
+        const float a = Merge ? 1.f : val[p];
+        #pragma unroll
+        for (int i=0; i<U; ++i)
+            if (col+i*W < k) acc[i] += a*b[source*k+col+i*W];
+    }
+    #pragma unroll
+    for (int delta=16; delta>=W; delta/=2) {
+        #pragma unroll
+        for (int i=0; i<U; ++i)
+            acc[i] += __shfl_down_sync(0xffffffffu,acc[i],delta);
+    }
+    if (lane<W) {
+        #pragma unroll
+        for (int i=0; i<U; ++i)
+            if (col+i*W < k) c[row*k+col+i*W] = acc[i];
+    }
+}
+
+template<bool Merge>
+__device__ __forceinline__ void long_row(const int* table, const int* idx, const float* val,
+                                         const float* b, float* c, int tasks, int segments, int k) {
+    const I warp = tid() >> 5;
+    if      (k==1)  balance_warp<1,1,Merge>(table,idx,val,b,c,tasks,segments,k,warp);
+    else if (k<=4)  balance_warp<4,1,Merge>(table,idx,val,b,c,tasks,segments,k,warp);
+    else if (k<=8)  balance_warp<8,1,Merge>(table,idx,val,b,c,tasks,segments,k,warp);
+    else if (k<=16) balance_warp<8,2,Merge>(table,idx,val,b,c,tasks,segments,k,warp);
+    else            balance_warp<8,4,Merge>(table,idx,val,b,c,tasks,segments,k,warp);
+}
+
+extern "C" __global__ void balance(const int* ptr, const int* idx, const float* val,
+                                   const float* b, float* c, int m, int k,
+                                   const int* table, float* parts, int segments, int seg_blocks) {
+    // Dedicated grids within a single launch. Early blocks expose the long
+    // segments at once, so a few hubs need not delay every short row.
+    if (I(blockIdx.x)<seg_blocks) {
+        long_row<false>(table,idx,val,b,parts,segments,segments,k);
+        return;
+    }
+    const I t = tid()-I(seg_blocks)*blockDim.x;
+    switch (k) {
+        case 1:   short_row<1,1>(ptr,idx,val,b,c,m,k,t); break;
+        case 4:   short_row<4,1>(ptr,idx,val,b,c,m,k,t); break;
+        case 16:  short_row<16,1>(ptr,idx,val,b,c,m,k,t); break;
+        case 32:  short_row<32,1>(ptr,idx,val,b,c,m,k,t); break;
+        case 64:  short_row<32,2>(ptr,idx,val,b,c,m,k,t); break;
+        case 128: short_row<32,4>(ptr,idx,val,b,c,m,k,t); break;
+        default:  short_row<0,1>(ptr,idx,val,b,c,m,k,t);
+    }
+}
+
+extern "C" __global__ void balance_merge(const int* rows, const float* parts,
+                                         float* c, int count, int segments, int k) {
+    long_row<true>(rows,nullptr,nullptr,parts,c,count,segments,k);
+}
+
+// Pack adjacent rows into one register tile. When two rows have aligned
+// sparsity patterns, the second result reuses the first dense load. The
+// equality check is per tap; no structural assumptions are made on values.
+// Different row lengths finish independently. The last row may be unpaired.
+template<int V>
+__device__ __forceinline__ void pair_vector(const int* ptr, const int* idx,
+                                           const float* val, const float4* b, float4* c,
+                                           int m, int vectors) {
+    const I t = tid();
+    const int width = V ? V : vectors;
+    const I pair = t/width, r = 2*pair;
+    if (r >= m) return;
+    const I h = t-pair*width;
+    I p = ptr[r], q = ptr[r+1];
+    const I end0 = q, end1 = r+1<m ? ptr[r+2] : q;
+    const I common = (end0-p < end1-q) ? end0-p : end1-q;
+    float4 s = {}, u = {};
+    #pragma unroll 4
+    for (I i=0; i<common; ++i) {
+        const int j = idx[p+i], l = idx[q+i];
+        const float4 x = b[I(j)*width+h];
+        const float4 y = (j == l) ? x : b[I(l)*width+h];
+        const float a = val[p+i], d = val[q+i];
+        s.x += a*x.x; s.y += a*x.y; s.z += a*x.z; s.w += a*x.w;
+        u.x += d*y.x; u.y += d*y.y; u.z += d*y.z; u.w += d*y.w;
+    }
+    p += common;
+    q += common;
+    // At most one row has a remaining suffix. This loop is empty for
+    // equal lengths. A separate path keeps the common prefix branch-free.
+    const bool longer = p<end0;
+    float4 extra = longer ? s : u;
+    for (I i=longer?p:q; i<(longer?end0:end1); ++i) {
+        const float a = val[i];
+        const float4 x = b[I(idx[i])*width+h];
+        extra.x += a*x.x; extra.y += a*x.y; extra.z += a*x.z; extra.w += a*x.w;
+    }
+    c[r*width+h] = longer ? extra : s;
+    if (r+1<m) c[(r+1)*width+h] = longer ? u : extra;
+}
+
+extern "C" __global__ void compact(const int* ptr, const int* idx, const float* val,
+                                   const float* b, float* c, int m, int k) {
+    if ((k&3) != 0 || ((reinterpret_cast<unsigned long long>(b) |
+                        reinterpret_cast<unsigned long long>(c)) & 15ull) != 0) {
+        // Scalar width or unaligned views. Keep the same pair ownership.
+        const I span=(I(k)+3)/4;
+        const I t=tid(), pair=t/span, row=2*pair, first=4*(t-pair*span);
+        if (row>=m) return;
+        #pragma unroll
+        for (int i=0; i<2; ++i) {
+            const I r=row+i;
+            if (r>=m) return;
+            float acc[4]={};
+            for (I p=ptr[r]; p<ptr[r+1]; ++p) {
+                #pragma unroll
+                for (int h=0; h<4; ++h)
+                    if (first+h<k) acc[h]+=val[p]*b[I(idx[p])*k+first+h];
+            }
+            #pragma unroll
+            for (int h=0; h<4; ++h)
+                if (first+h<k) c[r*k+first+h]=acc[h];
+        }
+        return;
+    }
+    const float4* x = reinterpret_cast<const float4*>(b);
+    float4* y = reinterpret_cast<float4*>(c);
+    switch (k) {
+        case 4:   pair_vector<1>(ptr,idx,val,x,y,m,1); break;
+        case 16:  pair_vector<4>(ptr,idx,val,x,y,m,4); break;
+        case 32:  pair_vector<8>(ptr,idx,val,x,y,m,8); break;
+        case 64:  pair_vector<16>(ptr,idx,val,x,y,m,16); break;
+        case 128: pair_vector<32>(ptr,idx,val,x,y,m,32); break;
+        default:  pair_vector<0>(ptr,idx,val,x,y,m,k/4);
+    }
+}
+#endif
