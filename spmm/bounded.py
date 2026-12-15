@@ -1,0 +1,374 @@
+"""Round 4 SpMM timings and full, column-blocked FP64 validation.
+
+Dense input generation, FP64 references, pool cleanup, and CUDA events are
+outside the timed jobs. A measured plan still uploads a fresh CSR. Every job
+alternates the same two resident B buffers, allocates a new result on each
+call, and synchronizes before planning, after planning and after all N calls.
+"""
+import csv
+import json
+import math
+from pathlib import Path
+import random
+
+import numpy as np
+
+from . import policy
+from .cpu_backend import analyze
+from .experiment import clock, digest, write_rows
+from .stats import aggregate
+
+
+_MIB = 1024**2
+_BLOCK = 96 * _MIB       # per FP64 dense array in the CPU reference
+_UPLOAD = 32 * _MIB      # per B staging chunk
+_OUTPUTS = 2048 * _MIB   # GPU outputs retained together during validation
+_RAW = 'matrix k N trial method chosen prepare_ms call_ms total_ms gflops rel component'
+_EVENTS = 'matrix k method device_ms windows_ms'
+_MEDIAN = 'matrix k N method chosen trials total_ms prepare_ms call_ms gflops rel component iqr_ms'
+
+
+def _trim(backend):
+    """Called only between widths or after an allocation failure."""
+    backend.sync()
+    if backend.name == 'cuda' and backend.xp is not np:
+        backend.xp.get_default_memory_pool().free_all_blocks()
+        backend.xp.get_default_pinned_memory_pool().free_all_blocks()
+
+
+def _memory_call(func, *args):
+    # Do not leak a partial output or a traceback retaining device arrays.
+    # Restrict recoverable errors to allocator failures, never bad math or
+    # kernel launch errors. Return None only for unavailable memory.
+    try:
+        return func(*args)
+    except MemoryError:
+        return None
+    except RuntimeError as exc:
+        if ((type(exc).__name__ == 'CUDARuntimeError' and getattr(exc, 'status', None) == 2)
+                or str(exc).endswith('failed (cuSPARSE status 2)')):
+            return None
+        raise
+
+
+def _columns(m, n, k):
+    return min(k, max(1, _BLOCK // (8 * max(m, n))))
+
+
+def budget(m, n, nnz, k):
+    """Working-set estimates, bytes. Allocator fragmentation/workspace vary.
+
+    Host is incremental after canonical A is loaded, on a CUDA backend.
+    Device includes two inputs, two outputs (or a validation batch) and an
+    extra pair for the SpMV pack/unpack. Estimates do not include the CUDA
+    context, retained memory pools, or method-specific sparse workspaces.
+    """
+    b, c = 4*n*k, 4*m*k
+    csr = 4*(m+1)+8*nnz
+    slab = 8*max(m,n)*_columns(m,n,k)
+    host = b + 2*(4*(m+1)+12*nnz) + 5*slab + 2*csr + _UPLOAD
+    device = 2*b + max(2*c, (_OUTPUTS//c)*c) + b + c + csr
+    return dict(host_bytes=host, gpu_bytes=device)
+
+
+def _snapshot(backend, name, a, k):
+    """End-of-width sample outside all timings, before releasing the pools."""
+    reserved=free=total=0
+    if backend.name=='cuda' and backend.xp is not np:
+        backend.sync()
+        free,total=map(int,backend.xp.cuda.runtime.memGetInfo())
+        reserved=int(backend.xp.get_default_memory_pool().total_bytes())
+    # Linux reports ru_maxrss in KiB. This process-wide peak excludes GPU RAM.
+    import sys
+    if sys.platform.startswith('linux') or sys.platform=='darwin':
+        import resource
+        peak=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if sys.platform!='darwin':
+            peak*=1024
+    else:
+        peak=0
+    sizes=budget(*a.shape,a.nnz,k)
+    return dict(matrix=name,k=k,model_host_extra=sizes['host_bytes'],
+                model_device=sizes['gpu_bytes'],device_free_end=free,
+                device_total=total,pool_reserved_end=reserved,process_rss_peak=peak)
+
+
+def _available():
+    # In WSL2, MemAvailable accounts for reclaimable file cache.
+    try:
+        for line in Path('/proc/meminfo').read_text().splitlines():
+            if line.startswith('MemAvailable:'):
+                return int(line.split()[1])*1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _upload(backend, x):
+    if x.nbytes <= _UPLOAD or backend.xp is np:
+        return backend.array(x)
+    # A whole-B cp.asarray would allocate a pinned staging buffer of up to
+    # a GiB. Fence each small chunk so the staging pool can reuse its block.
+    b = backend.xp.empty(x.shape, dtype=backend.xp.float32)
+    step = max(1, _UPLOAD//(4*x.shape[1]))
+    for start in range(0, len(x), step):
+        b[start:start+step] = backend.array(x[start:start+step])
+        backend.sync()
+    return b
+
+
+def _check_group(backend, a64, abs64, x, outputs):
+    """Same two global error measures as experiment.check, without sampling."""
+    m, n = a64.shape
+    k = x.shape[1]
+    for y in outputs.values():
+        if y.shape != (m,k) or y.dtype != np.float32:
+            raise ArithmeticError('invalid output dimensions or dtype')
+    squares = dict.fromkeys(outputs, 0.)
+    maxima = dict.fromkeys(outputs, 0.)
+    norm2 = 0.
+    width = _columns(m,n,k)
+    for lo in range(0,k,width):
+        hi = min(k, lo+width)
+        # Own the FP64 slice before taking absolute values in place.
+        z = np.array(x[:,lo:hi], dtype=np.float64, order='C', copy=True)
+        reference = a64 @ z
+        np.abs(z, out=z)
+        scale = abs64 @ z
+        del z
+        scale += 1.e-6
+        if not np.isfinite(reference).all() or not np.isfinite(scale).all():
+            raise ArithmeticError('non-finite FP64 reference')
+        norm2 += float(np.einsum('ij,ij->', reference, reference))
+        for path,y in outputs.items():
+            part = backend.host(y[:,lo:hi])
+            diff = np.subtract(part, reference, dtype=np.float64)
+            del part
+            if not np.isfinite(diff).all():
+                raise ArithmeticError(f'non-finite result for {path}')
+            squares[path] += float(np.einsum('ij,ij->', diff, diff))
+            np.abs(diff, out=diff)
+            diff /= scale
+            maxima[path] = max(maxima[path],float(diff.max()))
+            del diff
+        del reference, scale
+    result = {}
+    for path in outputs:
+        rel = math.sqrt(squares[path])/max(math.sqrt(norm2),1.e-30)
+        if not 0 <= rel <= 2.e-5 or not 0 <= maxima[path] <= 2.e-5:
+            raise ArithmeticError((path,rel,maxima[path]))
+        result[path] = rel,maxima[path]
+    return result
+
+
+def _output(backend, a, k, method, reuse, b):
+    path,plan = policy.prepare(backend,a,k,method,reuse)
+    if path != method:
+        raise ValueError(f'fixed method {method} unexpectedly selected {path}')
+    result = plan(b)
+    backend.sync()
+    if result is None:
+        raise ArithmeticError('missing result')
+    return result
+
+
+def _validate(backend, a, fixed, k, reuse, failures):
+    """Two real inputs, one host copy at a time. Share references within groups."""
+    gen = np.random.default_rng(42+k)
+    m,n = a.shape
+    a64 = a.astype(np.float64)
+    abs64 = abs(a64)
+    limit = _OUTPUTS if backend.name=='cuda' else 128*_MIB
+    group_size = max(1,limit//(4*m*k))
+    buffers, errors = [], {}
+    for _ in range(2):
+        x = gen.standard_normal((n,k),dtype=np.float32)
+        b = _upload(backend,x)
+        buffers.append(b)
+        backend.sync()
+        outputs = {}
+
+        def flush():
+            if outputs:
+                for path, pair in _check_group(backend,a64,abs64,x,outputs).items():
+                    errors[path] = tuple(map(max,errors.get(path,(0.,0.)),pair))
+                outputs.clear()
+
+        for method in fixed:
+            if method in failures:
+                continue
+            # Retry alone before recording OOM: keeping the other methods'
+            # results alive is a validation optimization, not a requirement.
+            y = _memory_call(_output,backend,a,k,method,reuse,b)
+            if y is None:
+                flush()
+                _trim(backend)
+                y = _memory_call(_output,backend,a,k,method,reuse,b)
+            if y is None:
+                failures[method] = 'allocation_failed_in_validation'
+                errors.pop(method,None)
+                continue
+            outputs[method] = y
+            del y
+            if len(outputs) >= group_size:
+                flush()
+        flush()
+        del x
+    return buffers, errors
+
+
+def _event(backend, a, k, method, reuse, b, protocol):
+    warm,windows,reps = protocol
+    choice, plan = policy.prepare(backend,a,k,method,reuse)
+    if choice != method:
+        raise ValueError('fixed method switched during event warmup')
+    for _ in range(warm):
+        plan(b)
+    intervals = [backend.event_ms(lambda:plan(b),reps) for _ in range(windows)]
+    return dict(device_ms=float(np.median(intervals)),windows_ms=json.dumps(intervals))
+
+
+def _timed(backend,a,k,method,count,buffers):
+    backend.sync()
+    start = clock()
+    choice,plan = policy.prepare(backend,a,k,method,count)
+    backend.sync()
+    middle = clock()
+    for j in range(count):
+        y = plan(buffers[j%2])
+    backend.sync()
+    end = clock()
+    del plan,y
+    return choice,(middle-start)*1e-6,(end-middle)*1e-6/count,(end-start)*1e-6
+
+
+def _measure(backend,name,a,k,methods,adaptive,counts,rounds,protocol,rng):
+    failures, events, rows = {}, [], []
+    fixed = [m for m in methods if m not in adaptive]
+    available = _available()
+    estimate = budget(*a.shape,a.nnz,k)['host_bytes']
+    if backend.name == 'cuda' and available is not None and estimate > available:
+        return [],[],dict.fromkeys(methods,'insufficient_host_memory_for_fp64_check')
+    buffers, errors = _validate(backend,a,fixed,k,counts[-1],failures)
+    # All plans, including the selectable schedules, have at least one
+    # untimed construction before interleaved trials. Selection itself is
+    # recomputed and charged for every timed job.
+    for method in methods:
+        if method in adaptive:
+            for count in counts:
+                trial = _memory_call(policy.prepare,backend,a,k,method,count)
+                if trial is None:
+                    failures[method] = 'allocation_failed_in_plan'
+                    _trim(backend)
+                    break
+                path,plan = trial
+                if path not in fixed:
+                    raise ValueError(f'{method} selected a non-benchmarked path {path}')
+                backend.sync()
+                del trial, plan
+                if path not in errors:
+                    failures[method] = 'selected_fixed_path_not_validated'
+                    break
+    if backend.name == 'cuda':
+        for method in fixed:
+            if method in failures:
+                continue
+            event = _memory_call(_event,backend,a,k,method,counts[-1],buffers[0],protocol)
+            if event is None:
+                failures[method] = 'allocation_failed_in_event'
+                _trim(backend)
+            else:
+                events.append(dict(matrix=name,k=k,method=method,**event))
+
+    # Every policy returns the exact operator prepared by a fixed candidate.
+    # Validate both B's once per unique path; never time a selected path whose
+    # numerical checks were omitted. Trial-wise allocation failures invalidate
+    # that entire (matrix,k,method) grid including events and earlier trials.
+    for trial in range(rounds):
+        jobs = [(method,n) for n in counts for method in methods if method not in failures]
+        rng.shuffle(jobs)
+        for method,n in jobs:
+            if method in failures:
+                continue
+            result = _memory_call(_timed,backend,a,k,method,n,buffers)
+            if result is None:
+                failures[method] = 'allocation_failed_in_timing'
+                _trim(backend)
+                continue
+            choice,prep,call,total = result
+            if choice not in fixed:
+                raise ValueError(f'{method} selected a non-benchmarked path {choice}')
+            if choice not in errors:
+                failures[method] = 'selected_fixed_path_not_validated'
+                continue
+            rel,component = errors[choice]
+            rows.append(dict(matrix=name,k=k,N=n,trial=trial,method=method,chosen=choice,
+                             prepare_ms=prep,call_ms=call,total_ms=total,
+                             gflops=2*a.nnz*k*1.e-6/call,rel=rel,component=component))
+    return ([r for r in rows if r['method'] not in failures],
+            [r for r in events if r['method'] not in failures], failures)
+
+
+def _writer(stream,columns):
+    writer = csv.DictWriter(stream, fieldnames=columns.split(), lineterminator='\n')
+    writer.writeheader()
+    return writer
+
+
+def run(backend,folder,phase,rounds,widths,counts,public,methods,inputs,event_protocol,
+        adaptive,extra_features=None):
+    """Accept one canonical CSR at a time, including a distinct large-input phase."""
+    folder = Path(folder)
+    folder.mkdir(parents=True,exist_ok=True)
+    warm,windows,reps = event_protocol
+    if min(rounds,*counts,*widths,windows,reps)<1 or warm<0:
+        raise ValueError('invalid benchmark sizes')
+    rng = random.Random(127)
+    meta = dict(backend=backend.name,device=backend.metadata(),methods=methods,rounds=rounds,
+                dense_seed='42+k',order_seed=127,widths=widths,counts=counts,precision='FP32',
+                timing='sync before + plan then N calls alternating two B buffers + sync',
+                phase=phase,public=public,
+                event_protocol=dict(warmup=warm,windows=windows,calls_per_window=reps))
+    (folder/f'{phase}_run.json').write_text(json.dumps(meta,indent=2),encoding='utf8')
+    matrices,skips,observed = [],[],set()
+    memory=[]
+    nrows = 0
+    with (folder/f'{phase}_raw.csv').open('w',encoding='utf8',newline='') as raw, \
+         (folder/f'{phase}_events.csv').open('w',encoding='utf8',newline='') as events:
+        rw,ew = _writer(raw,_RAW),_writer(events,_EVENTS)
+        for name,a in inputs:
+            if name in observed:
+                raise ValueError(f'duplicate matrix name {name}')
+            observed.add(name)
+            features = analyze(a)
+            if extra_features is not None:
+                features.update(extra_features(a))
+            matrices.append(dict(matrix=name,rows=a.shape[0],cols=a.shape[1],
+                                 nnz=a.nnz,sha256=digest(a),**features))
+            print(phase,name,*a.shape,a.nnz,flush=True)
+            for k in widths:
+                result = _memory_call(_measure,backend,name,a,k,methods,adaptive,
+                                      counts,rounds,event_protocol,rng)
+                memory.append(_snapshot(backend,name,a,k))
+                _trim(backend)
+                if result is None:
+                    result = [],[],dict.fromkeys(methods,'joint_input_or_reference_memory_limit')
+                records,evs,missing = result
+                nrows += len(records)
+                rw.writerows(records)
+                ew.writerows(evs)
+                skips.extend(dict(matrix=name,k=k,method=m,reason=reason)
+                             for m,reason in missing.items())
+            raw.flush()
+            events.flush()
+            write_rows(folder/f'{phase}_matrices.csv',matrices)
+            write_rows(folder/f'{phase}_memory.csv',memory)
+            (folder/f'{phase}_skipped.json').write_text(json.dumps(skips,indent=2),encoding='utf8')
+            del a
+    if not matrices:
+        raise ValueError('no inputs for phase')
+    if nrows:
+        aggregate(folder,phase)
+    else:
+        with (folder/f'{phase}_median.csv').open('w',encoding='utf8',newline='') as f:
+            _writer(f,_MEDIAN)
