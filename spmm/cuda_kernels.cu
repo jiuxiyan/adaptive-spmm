@@ -36,6 +36,66 @@ extern "C" __global__ void csr4(const int* ptr, const int* idx, const float* val
     row_tile<4>(ptr, idx, val, b, c, m, k);
 }
 
+// One warp owns a row and up to 32 output columns. Lanes with the same
+// lane % W cooperate on an output by striding through disjoint CSR entries.
+// R independent registers reuse the index and value for adjacent W-wide
+// column groups. No task list, partial workspace, atomics or second launch.
+template <int W, int R>
+__device__ __forceinline__ void warp_dot(const int* idx, const float* val,
+                                        const float* b, float* out, int k,
+                                        I first, I end, I tile) {
+    static_assert(W*R <= 32 && (W & (W-1)) == 0, "invalid warp tile");
+    const int lane = threadIdx.x & 31;
+    const I start_col = tile + lane%W;
+    float acc[R] = {};
+    for (I p = first + lane/W; p < end; p += 32/W) {
+        const float a = val[p];
+        const float* x = b + I(idx[p])*k;
+        #pragma unroll
+        for (int r = 0; r < R; ++r) {
+            const I col = start_col + r*W;
+            if (col < k) acc[r] += a*x[col];
+        }
+    }
+    // Even lanes with no entries or no valid column participate. Each
+    // shuffle distance is a multiple of W, so it never mixes columns.
+    #pragma unroll
+    for (int delta = 16; delta >= W; delta >>= 1) {
+        #pragma unroll
+        for (int r = 0; r < R; ++r)
+            acc[r] += __shfl_down_sync(0xffffffffu, acc[r], delta);
+    }
+    if (lane < W) {
+        #pragma unroll
+        for (int r = 0; r < R; ++r) {
+            const I col = start_col + r*W;
+            if (col < k) out[col] = acc[r];
+        }
+    }
+}
+
+extern "C" __global__ void warp_row(const int* ptr, const int* idx, const float* val,
+                                   const float* b, float* c, int m, int k) {
+    const I warp = tid() >> 5;
+    const I tiles = (I(k)+31) >> 5;
+    const I row = k <= 32 ? warp : warp/tiles;
+    if (row >= m) return;  // uniform for the full warp
+    const I first = ptr[row], end = ptr[row+1];
+    float* out = c + row*k;
+    if      (k == 1) warp_dot<1,1>(idx,val,b,out,k,first,end,0);
+    else if (k == 2) warp_dot<2,1>(idx,val,b,out,k,first,end,0);
+    else if (k <= 4) warp_dot<4,1>(idx,val,b,out,k,first,end,0);
+    else if (k <= 8) warp_dot<8,1>(idx,val,b,out,k,first,end,0);
+    else if (k <=16) warp_dot<8,2>(idx,val,b,out,k,first,end,0);
+    else {
+        const I tile = (warp - row*tiles)*32;
+        // Wide, short rows already have enough column parallelism. Reuse
+        // the existing split path's 128-entry boundary for collaboration.
+        if (end-first <= 128) warp_dot<32,1>(idx,val,b,out,k,first,end,tile);
+        else                  warp_dot<8,4>(idx,val,b,out,k,first,end,tile);
+    }
+}
+
 // Each segment owns at most 128 entries. Short and empty rows write directly.
 // Negative destinations encode -(temporary row + 1) for long rows only.
 extern "C" __global__ void split_part(const int* starts, const int* dest, const int* idx,

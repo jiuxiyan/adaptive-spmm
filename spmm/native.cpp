@@ -156,3 +156,18 @@ extern "C" void features(int m,const i32 *p,const i32 *j,double *v){
     v[2]=mx;v[3]=empty/m;v[4]=bw;v[5]=span/m;
     v[6]=blocks?double(block_nnz)/(16*blocks):0;v[7]=sum?slots/sum:1;
 }
+
+// V2 classifier uses only consecutive row offsets. No column gathers or BSR scan.
+// The long-row criterion is identical to V1. A 64-bit accumulator is sufficient:
+// sum(length^2) <= nnz^2 and canonical matrices have signed int32 nnz.
+extern "C" int heavy_rows(int m, const i32* p) {
+    int mx=0;
+    idx squares=0;
+    for (int i=0;i<m;++i) {
+        const int len=p[i+1]-p[i];
+        mx=std::max(mx,len);
+        squares+=idx(len)*len;
+    }
+    // CV >= 1.5 <=> m * sum(length^2) >= (1 + 1.5^2) * nnz^2
+    return mx>=256 && double(m)*squares>=3.25*double(p[m])*p[m];
+}

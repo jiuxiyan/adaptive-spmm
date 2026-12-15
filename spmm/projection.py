@@ -10,11 +10,52 @@ from .experiment import clock, ms
 from .policy import prepare
 
 
-def _least_squares(xp,W,R):
-    # Pseudoinverse cutoff relative to the FP32 operation. Never form W.T @ W.
-    if xp is np:
-        return la.lstsq(W,R,cond=1e-7,lapack_driver='gelsy',check_finite=True)[:3:2]
-    Y,_,rank,_=xp.linalg.lstsq(W,R,rcond=1e-7)
+_RCOND = 1e-7
+
+
+def _qr_fit(xp, W, R):
+    """FP64 reduced QR, then SVD on the small triangular factor.
+
+    For W=QT with orthonormal columns in Q, W and T have identical singular
+    values. ||R-WY||_F^2 differs from ||Q.T@R-TY||_F^2 by a constant.
+    Return None for a full SVD retry if the fast path cannot certify full rank.
+    """
+    m, q = W.shape
+    if m < q:
+        return None
+    if q == 1:
+        norm = float(xp.linalg.norm(W))
+        if norm == 0:
+            return xp.zeros((1, R.shape[1]), dtype=xp.float64), 0
+        if not np.isfinite(norm):
+            return None
+        return _product(xp, (W / norm).T, R) / norm, 1
+    Q, T = xp.linalg.qr(W, mode='reduced')
+    Y, _, rank, sigma = xp.linalg.lstsq(T, _product(xp, Q.T, R), rcond=_RCOND)
+    # Near the truncation boundary use the original tall matrix to decide.
+    # The guard only decides whether to retry, never whether to discard a mode.
+    guard = _RCOND + 8 * np.finfo(np.float64).eps * m
+    if int(rank) != q or not bool((sigma[-1] > guard*sigma[0]) & xp.isfinite(Y).all()):
+        return None
+    return Y, q
+
+
+def _least_squares(xp, W, R, mode=None, stats=None):
+    # Leave the original CPU GELSY and CUDA lstsq baselines unchanged.
+    if mode not in (None, 'svd', 'qr'):
+        raise ValueError('ls_mode must be None, svd or qr')
+    if mode == 'qr':
+        try:
+            fit = _qr_fit(xp, W, R)
+        except (np.linalg.LinAlgError, FloatingPointError, RuntimeError):
+            fit = None
+        if fit is not None:
+            return fit
+        if stats is not None:
+            stats['ls_fallbacks'] += 1
+    if mode is None and xp is np:
+        return la.lstsq(W,R,cond=_RCOND,lapack_driver='gelsy',check_finite=True)[:3:2]
+    Y,_,rank,_=xp.linalg.lstsq(W,R,rcond=_RCOND)
     return Y,int(rank)
 
 
@@ -24,15 +65,23 @@ def _product(xp,L,H):
     return L @ H
 
 
-def correction(xp,X,R,V,W):
+def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None):
     """W must be the already computed A@V. No repeated multiply or inverse."""
     W=W.astype(xp.float64,copy=False)
     V=V.astype(xp.float64,copy=False)
-    Y,rank=_least_squares(xp,W,R)
+    if profile_sync is not None:
+        profile_sync()
+        start=clock()
+    Y,rank=_least_squares(xp,W,R,ls_mode,stats)
+    if profile_sync is not None:
+        profile_sync()
+        stats['ls_ms']+=ms(start)
+    if stats is not None:
+        stats['rank_last']=int(rank)
     return X+_product(xp,V,Y),R-_product(xp,W,Y),rank
 
 
-def projection_step(A,F,X0,V,backend,method='adaptive'):
+def projection_step(A,F,X0,V,backend,method='adaptive',ls_mode=None):
     """Direct version for any user-supplied subspace, including q != rhs."""
     from .cpu_backend import canonical
     a=canonical(A)
@@ -44,7 +93,7 @@ def projection_step(A,F,X0,V,backend,method='adaptive'):
     R=F-a.astype('d')@X0
     choice,apply=prepare(backend,a,V.shape[1],method,1)
     W=apply(V)
-    X,Rnew,rank=correction(backend.xp,backend.xp.asarray(X0),backend.xp.asarray(R),V,W)
+    X,Rnew,rank=correction(backend.xp,backend.xp.asarray(X0),backend.xp.asarray(R),V,W,ls_mode)
     return backend.host(X),backend.host(Rnew),int(rank),choice
 
 
@@ -72,13 +121,21 @@ def _setup_pc(A,kind,backend,ilu_params):
 
 
 def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter=160,
-          reuse_hint=16,refresh=12,trace=False,ilu_params=(1.e-9,20.)):
+          reuse_hint=16,refresh=12,trace=False,ilu_params=(1.e-9,20.),
+          ls_mode=None,profile_ls=False):
     """Repeated minimum-residual block projection. All columns share one subspace.
 
     A is immutable, canonical FP32 CSR. F is a host matrix; X0=0. Use the same
     preconditioner and tolerance for all backends. True residuals use FP64 host
     CSR at restart/termination, also in CUDA mode. Total includes these checks.
+
+    ls_mode=None retains the original CPU/GPU defaults and record format.
+    Pass 'svd' or 'qr' to compare the same FP64 algorithms on either backend.
+    profile_ls adds diagnostic synchronization around the least-squares fit
+    only (excluding casts and updates). Keep it off for production timings.
     """
+    if ls_mode not in (None, 'svd', 'qr'):
+        raise ValueError('ls_mode must be None, svd or qr')
     if (A.shape[0]!=A.shape[1] or F.ndim!=2 or F.shape[0]!=A.shape[0] or
             F.shape[1]<1 or tol<=0 or maxiter<1 or refresh<1 or not np.isfinite(F).all()):
         raise ValueError('invalid system or stopping rule')
@@ -101,6 +158,12 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     prep=ms(t)
     av=0.; checks=0.; calls=0; steps=0; hist=[]
     min_rank=s
+    stats=None
+    if ls_mode is not None or profile_ls:
+        default='gelsy' if xp is np else 'svd'
+        stats=dict(ls_mode=ls_mode or default,ls_fallbacks=0,rank_last=0)
+        if profile_ls:
+            stats['ls_ms']=0.
     errors=_col_norm(np,F)/denom
     x_host=np.zeros_like(F)
     if errors.max()>tol:
@@ -112,7 +175,8 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
             backend.sync()
             av+=ms(tick)
             calls+=1
-            X,R,rank=correction(xp,X,R,V,W)
+            X,R,rank=correction(xp,X,R,V,W,ls_mode,stats=stats,
+                                 profile_sync=backend.sync if profile_ls else None)
             steps=step
             min_rank=min(min_rank,int(rank))
             estimate=float(xp.max(_col_norm(xp,R)/scale))
@@ -138,4 +202,4 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     return x_host,dict(chosen=choice,calls=calls,steps=steps,rank_min=min_rank,
                        prepare_ms=prep,av_ms=av,verify_ms=checks,total_ms=total,
                        residual=float(errors.max()),residuals=errors.tolist(),
-                       ok=bool(errors.max()<=tol),history=hist)
+                       ok=bool(errors.max()<=tol),history=hist,**(stats or {}))

@@ -1,0 +1,16 @@
+k,reuse,cal_tiny,cal_random,cal_hubs,cal_clumps
+1,8,csr,csr,cusparse,csr
+1,16,csr,csr,cusparse,csr
+1,32,csr,csr,cusparse,csr
+4,8,csr,csr,csr,csr
+4,16,csr,csr,csr,csr
+4,32,csr,csr,split,csr
+16,8,csr,csr,csr,csr
+16,16,csr,csr,csr,csr
+16,32,csr,csr,csr,csr
+32,8,csr,csr,csr,csr
+32,16,csr,csr,csr,csr
+32,32,csr,csr,split,csr
+64,8,csr4,csr4,cusparse,csr4
+64,16,csr4,csr4,cusparse,csr4
+64,32,csr4,csr4,cusparse,csr4

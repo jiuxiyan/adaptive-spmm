@@ -15,7 +15,7 @@ from scipy.sparse import csr_matrix
 
 _I32 = np.iinfo(np.int32).max
 _SEGMENT = 128
-_NAMES = ("csr", "csr4", "bsr", "sell", "split_part", "split_finish", "ge_crc")
+_NAMES = ("csr", "csr4", "bsr", "sell", "split_part", "split_finish", "ge_crc", "warp_row")
 _SOURCE = Path(__file__).with_name("cuda_kernels.cu")
 
 
@@ -186,6 +186,8 @@ class CUDA:
     name = "cuda"
     library = "cusparse"
     methods = ("csr", "split", "bsr", "sell", "cusparse", "spmv", "csr4", "cusparse2", "ge_crc")
+    # New protocols opt in explicitly. Keep the original nine-way grid intact.
+    extra_methods = ("warp_row",)
 
     def __init__(self):
         try:
@@ -243,7 +245,7 @@ class CUDA:
         if cp.cuda.Device().id != self.device_id or cp.cuda.get_current_stream().ptr != self.stream.ptr:
             raise RuntimeError("Prepare the plan on the original CUDA device and stream")
         m, n = A.shape
-        if method not in self.methods:
+        if method not in self.methods and method not in self.extra_methods:
             raise ValueError(f"Unknown CUDA method: {method}")
         if not isinstance(k, (int, np.integer)) or min(m, n, k) <= 0:
             raise ValueError("Expected positive dimensions and integer width")
@@ -313,12 +315,13 @@ class CUDA:
         elif method == "sell":
             data = upload(*_sell(a, budget))
             tasks, dims = m*k, (M, K)
-        elif method in ("csr", "csr4", "ge_crc"):
+        elif method in ("csr", "csr4", "ge_crc", "warp_row"):
             _require(4*(m+1) + 8*a.nnz, budget)
             data = upload(a.indptr, a.indices, a.data)
-            tasks = m*k if method == "csr" else m*((k+3)//4)
-            if method == "ge_crc":
+            if method in ("ge_crc", "warp_row"):
                 tasks = m*((k+31)//32)*32  # every partial tile needs a full warp
+            else:
+                tasks = m*k if method == "csr" else m*((k+3)//4)
             dims = (M, K)
         else:
             raise ValueError(method)

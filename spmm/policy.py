@@ -13,6 +13,16 @@ def initial(f,k):
 
 
 def prepare(backend,A,k,method,reuse):
+    if method=='width_only':
+        choice='csr4' if k>=64 else 'csr'
+        return choice,backend.prepare(A,k,choice)
+    if method in ('adaptive_v2','v2_no_warp'):
+        table = backend.routes_without_warp if method=='v2_no_warp' else backend.routes
+        choice = table.select(A,k,reuse)
+        try:
+            return choice,backend.prepare(A,k,choice)
+        except MemoryError:
+            return 'csr',backend.prepare(A,k,'csr')
     if method not in ('v0','adaptive','no_cost','no_width'):
         return method,backend.prepare(A,k,method)
     if method=='v0':

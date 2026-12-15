@@ -32,6 +32,8 @@ def native():
         fn = getattr(lib, name)
         fn.argtypes = [ct.c_int]*ints + [ct.c_void_p]*ptrs
         fn.restype = None
+    lib.heavy_rows.argtypes=[ct.c_int,ct.c_void_p]
+    lib.heavy_rows.restype=ct.c_int
     native._lib=lib
     return lib
 
