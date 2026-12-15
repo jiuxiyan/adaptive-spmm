@@ -1,0 +1,149 @@
+{
+  "backend": "cuda",
+  "device": {
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "compute_capability": "89",
+    "device_id": 0,
+    "gpu_bytes": 8585216000,
+    "cupy": "14.2.0",
+    "driver": 12070,
+    "cuda_runtime": 12090,
+    "cusparse": 12510,
+    "cusparse_lib": "libcusparse.so.12",
+    "ge_crc": "Independent CRC only, GE-SpMM Algorithm 2, arXiv:2007.03179. No CWM.",
+    "cusparse_calls": {
+      "cusparse": "cusparseSpMM DEFAULT",
+      "cusparse2": "cusparseSpMM CSR_ALG2",
+      "spmv": "column loop cusparseSpMV DEFAULT incl. layout"
+    },
+    "dtype": "float32",
+    "layout": "C",
+    "split_max_nnz": 128
+  },
+  "rounds": 9,
+  "methods": [
+    "cusparse:svd",
+    "cusparse:qr",
+    "cusparse:hybrid",
+    "adaptive_v2:svd",
+    "adaptive_v2:qr",
+    "adaptive_v2:hybrid",
+    "width_v3:svd",
+    "width_v3:qr",
+    "width_v3:hybrid",
+    "adaptive_v3:svd",
+    "adaptive_v3:qr",
+    "adaptive_v3:hybrid"
+  ],
+  "widths": [
+    1,
+    4,
+    16,
+    32
+  ],
+  "matrices": {
+    "screened_upwind": {
+      "shape": [
+        7056,
+        7056
+      ],
+      "nnz": 34944,
+      "sha256": "602ac90542c25abe735fd4d2f5b2fad8142affc3f6e819ee616b6d52aec17972",
+      "pc": "jacobi"
+    },
+    "coupled4": {
+      "shape": [
+        6400,
+        6400
+      ],
+      "nnz": 222784,
+      "sha256": "466e98eeaadb9e1c7e1110ec71537a0f3c65340c0a74a73b5bd57526f6b4ca83",
+      "pc": "jacobi"
+    },
+    "shifted_bcsstk17": {
+      "shape": [
+        10974,
+        10974
+      ],
+      "nnz": 428650,
+      "sha256": "aa41a20ef503e9b2c97353979f892329a0760d82c9e59dc1a1943fccd6e90bab",
+      "pc": "jacobi"
+    },
+    "sherman3": {
+      "shape": [
+        5005,
+        5005
+      ],
+      "nnz": 20033,
+      "sha256": "eb2a256feda2c692e70958f0eb58d509badb9f7fb4b2e754fd7b6ae21349f341",
+      "pc": "ilu"
+    }
+  },
+  "tol": 1e-05,
+  "maxiter": 160,
+  "refresh": 12,
+  "reuse_hint": {
+    "jacobi": 16,
+    "ilu": 1
+  },
+  "ilu_params": [
+    1e-09,
+    20
+  ],
+  "seed": "103+rhs",
+  "order_seed": 2012,
+  "diagnostic_rounds": 3,
+  "initial": "zero",
+  "AV": "FP32",
+  "LS": "FP64",
+  "features": {
+    "screened_upwind": {
+      "nnz": 34944,
+      "rows": 7056,
+      "mean": 4.9523809523809526,
+      "cv": 0.04353550547181431,
+      "longest": 5.0,
+      "empty": 0.0,
+      "bandwidth": 84.0,
+      "span": 166.0235260770975,
+      "density4": 0.25,
+      "sell_ratio": 1.0073260073260073
+    },
+    "coupled4": {
+      "nnz": 222784,
+      "rows": 6400,
+      "mean": 34.81,
+      "cv": 0.10462406653253542,
+      "longest": 36.0,
+      "empty": 0.0,
+      "bandwidth": 167.0,
+      "span": 322.8,
+      "density4": 1.0,
+      "sell_ratio": 1.0169491525423728
+    },
+    "shifted_bcsstk17": {
+      "nnz": 428650,
+      "rows": 10974,
+      "mean": 39.06050665208675,
+      "cv": 0.394607325410133,
+      "longest": 150.0,
+      "empty": 0.0,
+      "bandwidth": 521.0,
+      "span": 524.898942956078,
+      "density4": 0.593409915356711,
+      "sell_ratio": 1.3288977020879504
+    },
+    "sherman3": {
+      "nnz": 20033,
+      "rows": 5005,
+      "mean": 4.002597402597402,
+      "cv": 0.6653897961450232,
+      "longest": 7.0,
+      "empty": 0.0,
+      "bandwidth": 385.0,
+      "span": 386.58621378621376,
+      "density4": 0.15368852459016394,
+      "sell_ratio": 1.6101432636150352
+    }
+  }
+}
