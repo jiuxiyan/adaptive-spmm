@@ -11,7 +11,8 @@ from .policy import prepare
 
 
 _RCOND = 1e-7
-_LS_MODES = (None, 'svd', 'qr', 'hybrid')
+_LS_MODES = (None, 'svd', 'qr', 'hybrid', 'guarded')
+_EPS64 = np.finfo(np.float64).eps
 
 
 def _qr_fit(xp, W, R, *, host_small=False):
@@ -55,13 +56,71 @@ def _qr_fit(xp, W, R, *, host_small=False):
     return Y, q
 
 
+def _guarded_fit(xp, W, R):
+    """Use a small FP64 Cholesky solve only on reliably well-conditioned blocks.
+
+    A rejected block returns None to retry the original tall SVD, with the
+    original singular-value threshold. No rank truncation uses the Gram matrix.
+    The roundoff model assumes ordinary finite FP64 dot products.
+    """
+    m, q = W.shape
+    if m < q:
+        return None
+    if q == 1:
+        return _qr_fit(xp, W, R)
+    # Avoid forming a second tall [W | R] matrix. Only the products cross PCIe.
+    blocks = xp.concatenate((_product(xp, W.T, W), _product(xp, W.T, R)), axis=1)
+    if xp is not np:
+        blocks = xp.asnumpy(blocks)
+    if not np.isfinite(blocks).all():
+        return None
+    G, H = blocks[:, :q], blocks[:, q:]
+    G = .5 * (G + G.T)
+    eig = np.linalg.eigvalsh(G)
+    # ||fl(W^T W)-W^T W||_2 <= gamma_m ||W||_F^2.
+    # Pad for the small eigensolve and estimate ||W||_F^2 from tr(G).
+    u = (m + 8*q)*_EPS64
+    if u >= .25:
+        return None
+    gamma = u/(1.-u)
+    radius = gamma*np.trace(G)/(1.-gamma)
+    lo, hi = eig[0]-radius, eig[-1]+radius
+    if not (np.isfinite(eig).all() and 0 < radius <= _RCOND*lo
+            and lo > max(1.e-4, _RCOND**2)*hi):
+        return None
+    factor = la.cho_factor(G, lower=True, check_finite=False)
+    Y = la.cho_solve(factor, H, check_finite=False)
+    if not np.isfinite(Y).all():
+        return None
+
+    # Per-column checks, including the errors from forming G and H. For a
+    # column r, ||fl(W^T r)|| <= (1+gamma)||W||_F ||r||. This gives a
+    # conservative orthogonality test without another pass over tall R.
+    err = _col_norm(np, np.dot(G, Y)-H)
+    yn, hn = _col_norm(np, Y), _col_norm(np, H)
+    tol = 64*q*_EPS64*(hi*yn+hn)
+    if not (np.isfinite(tol).all() and np.all(err <= tol)
+            and np.all((1.+gamma)*(err+radius*yn) <= (_RCOND-gamma)*hn)):
+        return None
+    if xp is not np:
+        Y = xp.asarray(Y, order='C')
+    return Y, q
+
+
 def _least_squares(xp, W, R, mode=None, stats=None):
     # Leave the original CPU GELSY and CUDA lstsq baselines unchanged.
     if mode not in _LS_MODES:
-        raise ValueError('ls_mode must be None, svd, qr or hybrid')
-    if mode in ('qr', 'hybrid'):
+        raise ValueError('ls_mode must be None, svd, qr, hybrid or guarded')
+    if mode == 'guarded':
+        W = W.astype(xp.float64, copy=False)
+        R = R.astype(xp.float64, copy=False)
+    if mode in ('qr', 'hybrid', 'guarded'):
         try:
-            fit = _qr_fit(xp, W, R, host_small=mode == 'hybrid')
+            if mode == 'guarded':
+                with np.errstate(over='raise', invalid='raise', divide='raise', under='raise'):
+                    fit = _guarded_fit(xp, W, R)
+            else:
+                fit = _qr_fit(xp, W, R, host_small=mode == 'hybrid')
         except (np.linalg.LinAlgError, FloatingPointError, RuntimeError):
             fit = None
         if fit is not None:
@@ -145,14 +204,16 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     CSR at restart/termination, also in CUDA mode. Total includes these checks.
 
     ls_mode=None retains the original CPU/GPU defaults and record format.
-    Pass 'svd', 'qr' or 'hybrid' to compare FP64 algorithms on either backend.
-    'hybrid' includes the small-problem transfers and CPU solve in both
+    Pass 'svd', 'qr', 'hybrid' or 'guarded' to compare FP64 algorithms.
+    'guarded' uses small normal equations only after checking conditioning and
+    roundoff risk. Rejected steps retry the entire FP64 least-squares fit.
+    The mixed paths include small-problem transfers and CPU solve in both
     elapsed time and the optional least-squares diagnostic.
     profile_ls adds diagnostic synchronization around the least-squares fit
     only (excluding casts and updates). Keep it off for production timings.
     """
     if ls_mode not in _LS_MODES:
-        raise ValueError('ls_mode must be None, svd, qr or hybrid')
+        raise ValueError('ls_mode must be None, svd, qr, hybrid or guarded')
     if (A.shape[0]!=A.shape[1] or F.ndim!=2 or F.shape[0]!=A.shape[0] or
             F.shape[1]<1 or tol<=0 or maxiter<1 or refresh<1 or not np.isfinite(F).all()):
         raise ValueError('invalid system or stopping rule')
