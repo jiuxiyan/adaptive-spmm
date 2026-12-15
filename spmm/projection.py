@@ -11,13 +11,17 @@ from .policy import prepare
 
 
 _RCOND = 1e-7
+_LS_MODES = (None, 'svd', 'qr', 'hybrid')
 
 
-def _qr_fit(xp, W, R):
+def _qr_fit(xp, W, R, *, host_small=False):
     """FP64 reduced QR, then SVD on the small triangular factor.
 
     For W=QT with orthonormal columns in Q, W and T have identical singular
     values. ||R-WY||_F^2 differs from ||Q.T@R-TY||_F^2 by a constant.
+    In hybrid mode the GPU retains W, R and Q. Transfer [T | Q.T@R] together
+    for a host LAPACK solve and return only Y. For q > 1 columns and s RHS,
+    the two FP64 transfers cost 8*q*(q+s) and 8*q*s bytes per full-rank step.
     Return None for a full SVD retry if the fast path cannot certify full rank.
     """
     m, q = W.shape
@@ -31,22 +35,33 @@ def _qr_fit(xp, W, R):
             return None
         return _product(xp, (W / norm).T, R) / norm, 1
     Q, T = xp.linalg.qr(W, mode='reduced')
-    Y, _, rank, sigma = xp.linalg.lstsq(T, _product(xp, Q.T, R), rcond=_RCOND)
+    H = _product(xp, Q.T, R)
+    if host_small:
+        packed = xp.concatenate((T, H), axis=1)
+        if xp is not np:
+            packed = xp.asnumpy(packed)
+        if not np.isfinite(packed).all():
+            return None
+        T, H = packed[:, :q], packed[:, q:]
+    small = np if host_small else xp
+    Y, _, rank, sigma = small.linalg.lstsq(T, H, rcond=_RCOND)
     # Near the truncation boundary use the original tall matrix to decide.
     # The guard only decides whether to retry, never whether to discard a mode.
     guard = _RCOND + 8 * np.finfo(np.float64).eps * m
-    if int(rank) != q or not bool((sigma[-1] > guard*sigma[0]) & xp.isfinite(Y).all()):
+    if int(rank) != q or not bool((sigma[-1] > guard*sigma[0]) & small.isfinite(Y).all()):
         return None
+    if host_small and xp is not np:
+        Y = xp.asarray(Y, order='C')
     return Y, q
 
 
 def _least_squares(xp, W, R, mode=None, stats=None):
     # Leave the original CPU GELSY and CUDA lstsq baselines unchanged.
-    if mode not in (None, 'svd', 'qr'):
-        raise ValueError('ls_mode must be None, svd or qr')
-    if mode == 'qr':
+    if mode not in _LS_MODES:
+        raise ValueError('ls_mode must be None, svd, qr or hybrid')
+    if mode in ('qr', 'hybrid'):
         try:
-            fit = _qr_fit(xp, W, R)
+            fit = _qr_fit(xp, W, R, host_small=mode == 'hybrid')
         except (np.linalg.LinAlgError, FloatingPointError, RuntimeError):
             fit = None
         if fit is not None:
@@ -130,12 +145,14 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     CSR at restart/termination, also in CUDA mode. Total includes these checks.
 
     ls_mode=None retains the original CPU/GPU defaults and record format.
-    Pass 'svd' or 'qr' to compare the same FP64 algorithms on either backend.
+    Pass 'svd', 'qr' or 'hybrid' to compare FP64 algorithms on either backend.
+    'hybrid' includes the small-problem transfers and CPU solve in both
+    elapsed time and the optional least-squares diagnostic.
     profile_ls adds diagnostic synchronization around the least-squares fit
     only (excluding casts and updates). Keep it off for production timings.
     """
-    if ls_mode not in (None, 'svd', 'qr'):
-        raise ValueError('ls_mode must be None, svd or qr')
+    if ls_mode not in _LS_MODES:
+        raise ValueError('ls_mode must be None, svd, qr or hybrid')
     if (A.shape[0]!=A.shape[1] or F.ndim!=2 or F.shape[0]!=A.shape[0] or
             F.shape[1]<1 or tol<=0 or maxiter<1 or refresh<1 or not np.isfinite(F).all()):
         raise ValueError('invalid system or stopping rule')
