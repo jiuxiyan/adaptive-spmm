@@ -4,7 +4,7 @@
 
 ## 当前任务优先级
 
-前四轮 4060 记录已归档，见[第四轮复核](docs/round4-audit/README.md)。复现第四轮时使用 [第四轮任务书](ROUND4_4060.md)，运行 `python3 execute_round4.py`，用 `python3 -m spmm.round4_verify 结果目录` 验证和 `python3 scripts/export_round4.py 运行目录` 导出。保留 24 个原测试输入，另测 7 个大矩阵和 128 列，分开报告新旧子集。自研核目标 1.5×，调度独立贡献相对同一批候选的 width_v4 目标 2×，整体对 cuSPARSE 单列。V4 可选用库实现，须报告选库次数和禁用库的消融。旧版本命令仅供复现。
+前四轮 4060 记录已归档，见[第四轮复核](docs/round4-audit/README.md)。执行第五轮时请先读[第五轮任务书](ROUND5_4060.md)和[研究方案](docs/round5/protocol.md)。先用已提供的预实验检查原环境，再按任务书实现 V5、验证、完成正式运行和回传。预实验、离线重放和独立诊断不得混入正式统计。固定核目标 1.5×，调度相对同池 width_v5 目标 2×，整体对库另报。此前入口仅供复现。
 
 ## 运行实验时
 
@@ -27,4 +27,4 @@ python3 -m unittest discover -s tests -v
 python3 -m spmm.round4_verify "benchmarks/rtx4060/$RUN_ID"
 ```
 
-最后一条只用于已导出的完整 GPU 记录，先将 RUN_ID 设为实际第四轮目录名。详细命令和异常处理见任务书。
+最后一条用于已导出的第四轮记录，先将 RUN_ID 设为实际第四轮目录名。第五轮已有输入检查和预实验入口，正式入口交付及核验见[任务书](ROUND5_4060.md)。

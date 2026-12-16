@@ -36,7 +36,7 @@ git merge --ff-only origin/main
 git rev-parse HEAD
 ```
 
-按[当前第四轮任务书](../ROUND4_4060.md)执行。将兼容性修复单独提交并推送后再计时。运行结束后只推送已筛选的本次记录。记录中 `provenance.json` 的 git_head 是执行实验时的版本，存放结果的提交会更晚。
+第五轮按[任务书](../ROUND5_4060.md)先预实验，再开发、提交实现和测试，从干净版本正式运行。兼容性修复单独提交。实现和正式结果分开提交，只回传经检查的代码和本次公开记录。记录中 `provenance.json` 的 git_head 是执行实验时的版本，存放结果的提交会更晚。
 
 **Mac 复核 GPU 结果。** 先接收远端引用，检查变更和数据，再合入主线。
 
@@ -46,7 +46,7 @@ git fetch origin
 git merge --ff-only origin/main
 git log --oneline main..origin/rtx4060
 git diff --stat main...origin/rtx4060
-git diff main...origin/rtx4060 -- spmm/ tests/ scripts/ run.py execute_4060.py execute_round2.py execute_round3.py execute_round4.py
+git diff main...origin/rtx4060 -- spmm/ tests/ scripts/ run.py execute_4060.py execute_round2.py execute_round3.py execute_round4.py execute_round5.py
 git ls-tree --name-only origin/rtx4060:benchmarks/rtx4060
 ```
 
@@ -55,7 +55,8 @@ git ls-tree --name-only origin/rtx4060:benchmarks/rtx4060
 ```bash
 RUN_ID='替换为实际的RTX4060_目录名'
 git worktree add --detach ../spmm-review origin/rtx4060
-(cd ../spmm-review && python3 -m spmm.round4_verify "benchmarks/rtx4060/$RUN_ID")
+# 第五轮在正式入口交付后使用。复现第四轮将 round5_verify 换成 round4_verify。
+(cd ../spmm-review && python3 -m spmm.round5_verify "benchmarks/rtx4060/$RUN_ID")
 cat "../spmm-review/benchmarks/rtx4060/$RUN_ID/summary.md"
 git worktree remove ../spmm-review
 ```
