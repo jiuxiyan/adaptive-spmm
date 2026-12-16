@@ -4,7 +4,7 @@
 
 ## 当前任务优先级
 
-前三轮 4060 记录已归档。当前使用 [第四轮任务书](ROUND4_4060.md)，运行 `python3 execute_round4.py`，用 `python3 -m spmm.round4_verify 结果目录` 验证和 `python3 scripts/export_round4.py 运行目录` 导出。保留 24 个原测试输入，另测 7 个大矩阵和 128 列，分开报告新旧子集。自研核目标 1.5×，调度独立贡献相对同一批候选的 width_v4 目标 2×，整体对 cuSPARSE 单列。V4 可选用库实现，须报告选库次数和禁用库的消融。旧版本命令仅供复现。
+前四轮 4060 记录已归档，见[第四轮复核](docs/round4-audit/README.md)。复现第四轮时使用 [第四轮任务书](ROUND4_4060.md)，运行 `python3 execute_round4.py`，用 `python3 -m spmm.round4_verify 结果目录` 验证和 `python3 scripts/export_round4.py 运行目录` 导出。保留 24 个原测试输入，另测 7 个大矩阵和 128 列，分开报告新旧子集。自研核目标 1.5×，调度独立贡献相对同一批候选的 width_v4 目标 2×，整体对 cuSPARSE 单列。V4 可选用库实现，须报告选库次数和禁用库的消融。旧版本命令仅供复现。
 
 ## 运行实验时
 

@@ -1,0 +1,6 @@
+stage,groups,gm,factor_vs_previous,share_of_log_change
+R3_V3_original,288,1.896236994,,
+R4_adaptive_v3_legacy,288,1.857864092,0.9797636571,0.1473858625
+R4_adaptive_v4_legacy,288,1.840977037,0.9909105,0.06582839924
+R4_adaptive_v4_old_all,360,1.795317493,0.9751982006,0.1810578482
+R4_adaptive_v4_multi,465,1.650637088,0.9194123571,0.60572789

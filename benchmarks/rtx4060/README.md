@@ -1,6 +1,6 @@
 # RTX 4060 实验归档
 
-首轮见 [RTX4060_20261214T173400Z-418](RTX4060_20261214T173400Z-418/)，解释以[复核报告](../../docs/round1-audit/README.md)为准。[第二轮](RTX4060_R2_20261215T032522Z-418/)已完成，参阅[结果复核和优化空间](../../docs/round2-audit/README.md)。[第三轮数据](RTX4060_R3_20261215T101134Z-421/)已通过[独立复核](../../docs/round3-audit/README.md)。第四轮运行和回传按 [ROUND4_4060.md](../../ROUND4_4060.md) 执行。
+首轮见 [RTX4060_20261214T173400Z-418](RTX4060_20261214T173400Z-418/)，解释以[复核报告](../../docs/round1-audit/README.md)为准。[第二轮](RTX4060_R2_20261215T032522Z-418/)已完成，参阅[结果复核和优化空间](../../docs/round2-audit/README.md)。[第三轮数据](RTX4060_R3_20261215T101134Z-421/)已通过[独立复核](../../docs/round3-audit/README.md)。[第四轮原始记录](RTX4060_R4_20261215T180053Z-431/)已通过[独立复核](../../docs/round4-audit/README.md)。复现步骤见 [ROUND4_4060.md](../../ROUND4_4060.md)。
 
 每轮生成一个 `RTX4060_<UTC时间>-<进程号>` 子目录。先查看其中的 `provenance.json`、`summary.md` 和 `analysis.md`。没有实验子目录时表示尚无回传的正式 GPU 结果。
 

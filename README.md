@@ -2,17 +2,23 @@
 
 面向输入特征的 GPU 稀疏矩阵与稠密矩阵乘自适应加速方法。研究同一稀疏矩阵在多次调用中，何时值得支付格式转换成本，以及算子加速能给多右端项斜投影求解带来多少收益。
 
-**当前任务是 RTX 4060 第四轮复测。** 保留原 24 个算子输入，新增 4 个真实网络和 3 个合成矩阵，最大 1,088,092 行。稠密列宽扩至 128。斜投影加入 200,704 行的求解系统。V4 的 GPU 结果尚待实测。
+**第四轮 RTX 4060 复核完成。** [详细报告](docs/round4-audit/README.md) · [离线交互页](docs/round4-audit/explorer.html) · [原始记录](benchmarks/rtx4060/RTX4060_R4_20261215T180053Z-431/)
+
+在 31 个矩阵、465 组多列任务中，固定 Tile、Compact 和 Balance 对默认 cuSPARSE 的平均加速分别为 **1.542×、1.530×、1.509×**。三者的 95% 区间下限都低于 1.5×。V4 整体为 **1.651×**，相对同池列宽策略为 **1.048×**。新增 7 个大矩阵最大 1,088,092 行，对库总时间加速由单次的 0.903× 提升至复用 32 次的 1.646×。多右端项斜投影组合加速 **2.725×**，固定 guarded 只换乘法时，累计 AV 为 **1.815×**，完整求解为 **1.045×**。
+
+[调度误选与优化空间](docs/round4-audit/scheduling.md) · [大矩阵与内存](docs/round4-audit/scale.md) · [斜投影完整求解](docs/round4-audit/solver.md)
+
+![第四轮 RTX 4060 实测](docs/round4-audit/rtx4060.png)
 
 [第三轮原始记录](benchmarks/rtx4060/RTX4060_R3_20261215T101134Z-421/)已通过核验。在 288 个多列组合中，Tile、Stripe 相对默认 cuSPARSE 的含准备加速分别为 **1.805×** 和 **1.705×**。V3 整体为 **1.896×**，相对具有相同候选的列宽策略为 **1.027×**。斜投影的组合加速为 **2.146×**，固定混合求解路径后仅换乘法为 **1.049×**。
 
 [第三轮复核](docs/round3-audit/README.md) · [大规模输入与内存](docs/round3-audit/large_inputs.md) · [第四轮求解器](docs/round3-audit/guarded.md) · [第二轮复核](docs/round2-audit/README.md) · [首轮复核](docs/round1-audit/README.md)
 
-![第三轮 RTX 4060 实测](docs/round3-audit/rtx4060.png)
+[第三轮 RTX 4060 实测图](docs/round3-audit/rtx4060.png)
 
 | 内容 | 入口 |
 |---|---|
-| 当前 GPU 执行任务 | [第四轮复测任务书](ROUND4_4060.md) · [Agent 协作约定](AGENTS.md) |
+| 第四轮复现 | [第四轮复测任务书](ROUND4_4060.md) · [Agent 协作约定](AGENTS.md) |
 | 双机同步 | [Git 分支和合并](docs/git-sync.md) · [实验归档](benchmarks/rtx4060/) |
 | 首轮协议和环境 | [首轮运行说明](START_4060.md) · [第 3–6 章实验设计](docs/protocol.md) |
 | 结果分析 | [分析要求](docs/analysis.md) · [CPU 早期实验](benchmarks/cpu-m4pro/README.md) |
@@ -29,7 +35,7 @@ git merge --ff-only origin/main
 python3 execute_round4.py
 ```
 
-新入口会执行强制 GPU 单测、试跑、20 个输入的独立校准、31 个矩阵的算子实验、5 个求解系统的交叉对照和诊断。没有 GPU 时不会回退到 CPU。实验记录与错误日志分开，执行程序不会自动推送。按[第四轮复测任务书](ROUND4_4060.md)使用对应的校验、导出和回传命令。前三轮复现分别检出被测提交 `a9fcf74`、`35cdd91` 和 `5c98ac9`。
+第四轮被测提交为 `bb5549c`。入口会执行强制 GPU 单测、试跑、20 个输入的独立校准、31 个矩阵的算子实验、5 个求解系统的交叉对照和诊断。没有 GPU 时不会回退到 CPU。实验记录与错误日志分开，执行程序不会自动推送。按[第四轮复测任务书](ROUND4_4060.md)使用对应的校验、导出和回传命令。前三轮复现分别检出被测提交 `a9fcf74`、`35cdd91` 和 `5c98ac9`。
 
 ## 在 Mac 或普通 Linux 机器上检查
 
