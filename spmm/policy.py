@@ -1,6 +1,11 @@
 """Costed policies. Plans own a private copy only when requested via Operator."""
 from .cpu_backend import analyze
 
+# R5 schedules; the tables live in backend.v5_tables (see dispatch_v5). Kept as
+# names here because experiment imports this module first.
+V5_MODES=('width_v5','budget_v5','adaptive_v5','simple_v5','v5_initial','v5_conservative','v5_knn','v5_trees',
+          'v5_no_transfer','v5_no_wide','v5_custom','v5_oldprior')
+
 
 def initial(f,k):
     if f['density4']>=.60:
@@ -13,6 +18,10 @@ def initial(f,k):
 
 
 def prepare(backend,A,k,method,reuse):
+    if method in V5_MODES:
+        # R5. Selection sees only A, k, N and the frozen table, inside the timed job.
+        choice=backend.v5_tables[method].select(A,k,reuse,method)
+        return choice,backend.prepare(A,k,choice)
     if method in ('adaptive_v4','width_v4','budget_v4','v4_no_new','v4_custom'):
         table=backend.v4_tables[method]
         choice=table.select(A,k,reuse,method)

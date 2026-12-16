@@ -139,7 +139,7 @@ def _product(xp,L,H):
     return L @ H
 
 
-def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None):
+def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None,profile_update=False):
     """W must be the already computed A@V. No repeated multiply or inverse."""
     W=W.astype(xp.float64,copy=False)
     V=V.astype(xp.float64,copy=False)
@@ -152,7 +152,14 @@ def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None):
         stats['ls_ms']+=ms(start)
     if stats is not None:
         stats['rank_last']=int(rank)
-    return X+_product(xp,V,Y),R-_product(xp,W,Y),rank
+    if profile_update:
+        start=clock()
+    X,R=X+_product(xp,V,Y),R-_product(xp,W,Y)
+    if profile_update:
+        # Opt-in diagnostic (R5): the FP64 update, separate from the fit.
+        profile_sync()
+        stats['update_ms']+=ms(start)
+    return X,R,rank
 
 
 def projection_step(A,F,X0,V,backend,method='adaptive',ls_mode=None):
@@ -196,7 +203,7 @@ def _setup_pc(A,kind,backend,ilu_params):
 
 def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter=160,
           reuse_hint=16,refresh=12,trace=False,ilu_params=(1.e-9,20.),
-          ls_mode=None,profile_ls=False):
+          ls_mode=None,profile_ls=False,profile_parts=False):
     """Repeated minimum-residual block projection. All columns share one subspace.
 
     A is immutable, canonical FP32 CSR. F is a host matrix; X0=0. Use the same
@@ -211,6 +218,9 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     elapsed time and the optional least-squares diagnostic.
     profile_ls adds diagnostic synchronization around the least-squares fit
     only (excluding casts and updates). Keep it off for production timings.
+    profile_parts (R5, needs profile_ls) additionally reports the preconditioner
+    (pc_ms, no extra synchronization) and the FP64 update (update_ms, one extra
+    synchronization per step) in the same diagnostic rounds.
     """
     if ls_mode not in _LS_MODES:
         raise ValueError('ls_mode must be None, svd, qr, hybrid or guarded')
@@ -237,24 +247,33 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     av=0.; checks=0.; calls=0; steps=0; hist=[]
     min_rank=s
     stats=None
+    parts=profile_ls and profile_parts
     if ls_mode is not None or profile_ls:
         default='gelsy' if xp is np else 'svd'
         stats=dict(ls_mode=ls_mode or default,ls_fallbacks=0,rank_last=0)
         if profile_ls:
             stats['ls_ms']=0.
+        if parts:
+            stats['pc_ms']=0.
+            stats['update_ms']=0.
     errors=_col_norm(np,F)/denom
     x_host=np.zeros_like(F)
     if errors.max()>tol:
         for step in range(1,maxiter+1):
+            if parts:
+                tick=clock()
             V=backend.array(pc(R))
             backend.sync()
+            if parts:
+                stats['pc_ms']+=ms(tick)
             tick=clock()
             W=apply(V)
             backend.sync()
             av+=ms(tick)
             calls+=1
             X,R,rank=correction(xp,X,R,V,W,ls_mode,stats=stats,
-                                 profile_sync=backend.sync if profile_ls else None)
+                                 profile_sync=backend.sync if profile_ls else None,
+                                 profile_update=parts)
             steps=step
             min_rank=min(min_rank,int(rank))
             estimate=float(xp.max(_col_norm(xp,R)/scale))

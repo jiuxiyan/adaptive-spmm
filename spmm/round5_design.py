@@ -11,12 +11,20 @@ WIDTHS = {"base": (1, 4, 16, 32), "wide": (64, 128)}
 EVENTS = (8, 3, 16)
 V4 = ("csr", "csr4", "warp_row", "packed_csr", "packed_csr4", "tile",
       "stripe", "balance", "compact", "packed_cusparse")
-BASE = V4 + ("direct_tile", "direct_compact")
-WIDE = ("direct_wide", "packed_wide", "union4")
+# R5b. The three first-column-order paths were added after the stage 1 audit of
+# the calibration records: the original pool was bound by one traffic pattern,
+# so its oracle over width_v5 was only 1.12x. sorted_* revisit rows in
+# first-column order on the device and keep every output row in place.
+BASE = V4 + ("direct_tile", "direct_compact", "sorted_tile", "sorted_compact")
+WIDE = ("direct_wide", "packed_wide", "union4", "sorted_wide")
 CONTROLS = ("cusparse", "cusparse2", "split", "ge_crc", "spmv")
 WIDE_CONTROLS = ("direct_vec", "union2")
+# adaptive_v5 is the schedule chosen on calibration validation (R5b); v5_initial
+# keeps the rule of the original plan for the ablation. v5_no_* and v5_oldprior
+# stay with the original rule family.
 SCHEDULES = ("width_v4", "adaptive_v4", "width_v5", "budget_v5", "adaptive_v5",
-             "simple_v5", "v5_no_transfer", "v5_no_wide", "v5_custom", "v5_oldprior")
+             "simple_v5", "v5_initial", "v5_conservative", "v5_knn", "v5_trees",
+             "v5_no_transfer", "v5_no_wide", "v5_custom", "v5_oldprior")
 CAL = {s:R4_COUNTS[s] for s in ("cal", "train", "tune")}
 CAL["fit5"] = len(FIT)
 TEST = {"test": R4_COUNTS["test"], "hold5": len(HOLD)}
@@ -40,8 +48,9 @@ def candidates(k, schedule="adaptive_v5"):
     if schedule == "v5_no_wide":
         return BASE
     if schedule == "v5_no_transfer":
-        # Revert every newly added direct variant; historical direct CSR stays.
-        return tuple(m for m in pool if m not in ("direct_tile", "direct_compact", "direct_wide"))
+        # Revert every direct-upload variant; historical direct CSR stays.
+        return tuple(m for m in pool if m not in ("direct_tile", "direct_compact", "direct_wide",
+                                                  "sorted_tile", "sorted_compact", "sorted_wide"))
     if schedule == "v5_custom":
         return tuple(m for m in pool if m != "packed_cusparse")
     return pool

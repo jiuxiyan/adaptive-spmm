@@ -31,15 +31,22 @@ def dump(path,obj):
     path.write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
 
 
-def measure_solvers(backend,folder,inputs,widths,methods,rounds,diagnostic_rounds):
-    """Cross methods within each trial. Diagnostic sync is never in formal rows."""
+def measure_solvers(backend,folder,inputs,widths,methods,rounds,diagnostic_rounds,profile_parts=False):
+    """Cross methods within each trial. Diagnostic sync is never in formal rows.
+
+    profile_parts (R5) adds preconditioner and FP64-update times to the
+    diagnostic rounds; formal records and earlier rounds stay unchanged.
+    """
     cases=list(inputs)
     spec={name:dict(shape=A.shape,nnz=A.nnz,sha256=experiment.digest(A),pc=pc)
           for name,A,pc in cases}
-    dump(folder/'solve_run.json',dict(backend=backend.name,device=backend.metadata(),rounds=rounds,
-         methods=methods,widths=widths,matrices=spec,tol=1e-5,maxiter=160,refresh=12,
-         reuse_hint=HINT,ilu_params=[1e-9,20],seed='103+rhs',order_seed=2012,
-         diagnostic_rounds=diagnostic_rounds,initial='zero',AV='FP32',LS='FP64'))
+    meta=dict(backend=backend.name,device=backend.metadata(),rounds=rounds,
+              methods=methods,widths=widths,matrices=spec,tol=1e-5,maxiter=160,refresh=12,
+              reuse_hint=HINT,ilu_params=[1e-9,20],seed='103+rhs',order_seed=2012,
+              diagnostic_rounds=diagnostic_rounds,initial='zero',AV='FP32',LS='FP64')
+    if profile_parts:
+        meta['diagnostic_parts']=True
+    dump(folder/'solve_run.json',meta)
     result=[]; diag=[]
     rng=random.Random(2012)
     for name,A,pc in cases:
@@ -50,7 +57,7 @@ def measure_solvers(backend,folder,inputs,widths,methods,rounds,diagnostic_round
             def one(label,diagnose):
                 m,ls=label.split(':')
                 x,rec=solve(A,F,backend,m,pc,tol=1e-5,reuse_hint=HINT[pc],
-                            ls_mode=ls,profile_ls=diagnose)
+                            ls_mode=ls,profile_ls=diagnose,profile_parts=profile_parts)
                 rec.pop('history')
                 rec['residuals']=json.dumps(rec['residuals'])
                 rec['solution_rel']=float(np.linalg.norm(x-star)/norm)

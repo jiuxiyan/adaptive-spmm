@@ -20,7 +20,7 @@
 
 | 内容 | 入口 |
 |---|---|
-| 第五轮执行 | [任务书](ROUND5_4060.md) · [实验组合](spmm/round5_design.py) · [输入清单](docs/round5/inputs.csv) · [预实验](scripts/round5_pilot.py) |
+| 第五轮执行 | [任务书](ROUND5_4060.md) · [正式入口](execute_round5.py) · [导出](scripts/export_round5.py) · [实验组合](spmm/round5_design.py) · [输入清单](docs/round5/inputs.csv) · [预实验](scripts/round5_pilot.py) |
 | 第四轮复现 | [第四轮复测任务书](ROUND4_4060.md) · [Agent 协作约定](AGENTS.md) |
 | 双机同步 | [Git 分支和合并](docs/git-sync.md) · [实验归档](benchmarks/rtx4060/) |
 | 首轮协议和环境 | [首轮运行说明](START_4060.md) · [第 3–6 章实验设计](docs/protocol.md) |

@@ -36,6 +36,16 @@ def native():
     lib.heavy_rows.restype=ct.c_int
     lib.signature4.argtypes=[ct.c_int,ct.c_void_p,ct.c_void_p,ct.c_void_p]
     lib.signature4.restype=ct.c_int
+    # R5 additions. A missing symbol means a stale build/native.so.
+    lib.union_pack.argtypes=[ct.c_int,ct.c_int]+[ct.c_void_p]*5
+    lib.union_pack.restype=ct.c_int
+    lib.union_size.argtypes=[ct.c_int,ct.c_int,ct.c_void_p,ct.c_void_p]
+    lib.union_size.restype=ct.c_int
+    lib.signature5.argtypes=[ct.c_int,ct.c_void_p,ct.c_void_p,ct.c_void_p]
+    lib.signature5.restype=ct.c_int
+    # R5b. Pointer-only statistics of the conservative schedule.
+    lib.pointer_stats.argtypes=[ct.c_int,ct.c_void_p,ct.c_void_p]
+    lib.pointer_stats.restype=None
     native._lib=lib
     return lib
 

@@ -48,6 +48,16 @@ extern "C" void drive(unsigned fn, unsigned blocks, unsigned threads,
         }
     }
 }
+// R5b. The first-column-order twin of compact() takes the sorted row order.
+extern "C" void drive_sorted(unsigned blocks, unsigned threads, const int* ptr,
+                             const int* idx, const float* val, const float* b, float* c,
+                             int m, int k, const int* order) {
+    assert(threads == 128);
+    blockDim.x = threads;
+    for (blockIdx.x=0;blockIdx.x<blocks;++blockIdx.x)
+        for (threadIdx.x=0;threadIdx.x<threads;++threadIdx.x)
+            compact_sorted(ptr,idx,val,b,c,m,k,order);
+}
 """
 
 
@@ -57,9 +67,13 @@ def kernels(directory):
     src.write_text(HOST + '\n#define SPMM_V4_EMULATOR\n' + _SOURCE.read_text() + DRIVE)
     subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-shared','-fPIC',
                     '-fno-strict-aliasing','-O2','-pthread',str(src),'-o',str(so)],check=True)
-    drive = ct.CDLL(str(so)).drive
+    lib = ct.CDLL(str(so))
+    drive = lib.drive
     drive.restype = None
     drive.argtypes = [ct.c_uint]*3 + [ct.c_void_p]*5 + [ct.c_int]*2 + [ct.c_void_p]*2 + [ct.c_int]*2
+    sorted_ = lib.drive_sorted
+    sorted_.restype = None
+    sorted_.argtypes = [ct.c_uint]*2 + [ct.c_void_p]*5 + [ct.c_int]*2 + [ct.c_void_p]
 
     def launch(fn):
         def call(grid,block,args):
@@ -73,7 +87,14 @@ def kernels(directory):
             drive(fn,grid[0],block[0],*values)
         return call
 
-    return {name:launch(i) for i,name in enumerate(('compact','balance','balance_merge'))}
+    def sorted_call(grid, block, args):
+        ptr, idx, val, b, c, m, k, order = args
+        sorted_(grid[0], block[0], *(v.ctypes.data for v in (ptr, idx, val, b, c)),
+                int(m), int(k), order.ctypes.data)
+
+    out = {name:launch(i) for i,name in enumerate(('compact','balance','balance_merge'))}
+    out['compact_sorted'] = sorted_call
+    return out
 
 
 def mixed(extra=573):

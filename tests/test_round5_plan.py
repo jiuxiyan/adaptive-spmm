@@ -71,7 +71,9 @@ class Plan(unittest.TestCase):
             design.phase_spec("fit_hold","wide")
 
     def test_grid_counts(self):
-        for phases, expected in ((design.CAL,(67392,2496)),(design.TEST,(171828,4144))):
+        # 14/18 candidates per block since the sorted_* paths were added
+        # (protocol.md section 8.2); the original plan had 12/15.
+        for phases, expected in ((design.CAL,(79488,2944)),(design.TEST,(209790,4662))):
             specs=[design.phase_spec(phase,b) for phase in phases for b in design.WIDTHS]
             self.assertEqual(tuple(sum(s[x] for s in specs) for x in ("raw","events")),expected)
         plan = design.plan()

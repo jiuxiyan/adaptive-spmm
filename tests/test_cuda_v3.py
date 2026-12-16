@@ -103,6 +103,16 @@ extern "C" void drive(int fn, unsigned blocks, unsigned threads, const int* ptr,
             if (fn==3) csr4(ptr,idx,val,b,c,m,k);
         }
 }
+// R5b. The first-column-order twin of tile() takes the sorted row order.
+extern "C" void drive_sorted(unsigned blocks, unsigned threads, const int* ptr,
+                             const int* idx, const float* val, const float* b, float* c,
+                             int m, int k, const int* order) {
+    assert(threads==256);
+    blockDim.x = threads;
+    for (blockIdx.x=0; blockIdx.x<blocks; ++blockIdx.x)
+        for (threadIdx.x=0; threadIdx.x<threads; ++threadIdx.x)
+            tile_sorted(ptr,idx,val,b,c,m,k,order);
+}
 """
 
 
@@ -111,16 +121,27 @@ def host_kernels(directory):
     src.write_text(HOST + _SOURCE.read_text() + DRIVE)
     subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-shared', '-fPIC',
                     '-fno-strict-aliasing', '-O2', '-pthread', str(src), '-o', str(so)], check=True)
-    drive = ct.CDLL(str(so)).drive
+    lib = ct.CDLL(str(so))
+    drive = lib.drive
     drive.restype = None
     drive.argtypes = [ct.c_int]*3 + [ct.c_void_p]*5 + [ct.c_int]*2
+    sorted_ = lib.drive_sorted
+    sorted_.restype = None
+    sorted_.argtypes = [ct.c_uint]*2 + [ct.c_void_p]*5 + [ct.c_int]*2 + [ct.c_void_p]
 
     def wrapper(fn):
         def call(grid, block, args):
             drive(fn, grid[0], block[0], *(int(x.ctypes.data) for x in args[:5]),
                   int(args[5]), int(args[6]))
         return call
-    return {name: wrapper(i) for i, name in enumerate(('tile', 'stripe', 'csr', 'csr4'))}
+
+    def sorted_call(grid, block, args):
+        ptr, idx, val, b, c, m, k, order = args
+        sorted_(grid[0], block[0], *(int(x.ctypes.data) for x in (ptr, idx, val, b, c)),
+                int(m), int(k), order.ctypes.data)
+    out = {name: wrapper(i) for i, name in enumerate(('tile', 'stripe', 'csr', 'csr4'))}
+    out['tile_sorted'] = sorted_call
+    return out
 
 
 def mock_xp():

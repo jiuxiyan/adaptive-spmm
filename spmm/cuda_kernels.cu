@@ -3,15 +3,19 @@
 using I = long long;
 __device__ __forceinline__ I tid() { return I(blockIdx.x) * blockDim.x + threadIdx.x; }
 
-template <int R>
+template <int R, bool SORTED = false>
 __device__ __forceinline__ void row_tile(const int* ptr, const int* idx, const float* val,
-                                        const float* b, float* c, int m, int k) {
+                                        const float* b, float* c, int m, int k,
+                                        const int* order = nullptr) {
     // R=4 amortizes one CSR index/value over four independent accumulators.
     const I span = (I(k) + R - 1) / R;
-    const I row = tid() / span, start = tid() % span;
-    if (row >= m) return;
+    const I pos = tid() / span, start = tid() % span;
+    if (pos >= m) return;
+    // SORTED: the CSR arrays are already in first-column order; the thread of
+    // sorted row pos writes the original row order[pos].
+    const I row = SORTED ? I(order[pos]) : pos;
     float acc[R] = {};
-    for (int p = ptr[row]; p < ptr[row+1]; ++p) {
+    for (int p = ptr[pos]; p < ptr[pos+1]; ++p) {
         const float a = val[p];
         const float* x = b + I(idx[p])*k;
         #pragma unroll
@@ -25,6 +29,33 @@ __device__ __forceinline__ void row_tile(const int* ptr, const int* idx, const f
         const I col = start + d*span;
         if (col < k) c[row*k + col] = acc[d];
     }
+}
+
+// R5b. First column of every row, or INT_MAX for an empty row. Sorting rows by
+// this key restores the locality of a shuffled mesh order at decision time.
+extern "C" __global__ void first_column(const int* ptr, const int* idx, int* first, int m) {
+    const I i = tid();
+    if (i >= m) return;
+    const int b = ptr[i], e = ptr[i+1];
+    first[i] = b < e ? idx[b] : 2147483647;
+}
+
+// R5b. Copy every row to its place in first-column order. sptr holds the new
+// offsets and sstart the old start of each sorted row. All threads of a warp
+// walk the same binary search, so its indirection stays coalesced.
+extern "C" __global__ void permute_rows(const int* ptr, const int* idx, const float* val,
+                                        const int* sptr, const int* sstart,
+                                        int* sidx, float* sval, int m, int nnz) {
+    const I p = tid();
+    if (p >= nnz) return;
+    int lo = 0, hi = m;  // first sorted row t with sptr[t+1] > p
+    while (lo < hi) {
+        const int mid = (lo + hi) >> 1;
+        if (I(sptr[mid+1]) <= p) lo = mid + 1; else hi = mid;
+    }
+    const I src = I(sstart[lo]) + (p - I(sptr[lo]));
+    sidx[p] = idx[src];
+    sval[p] = val[src];
 }
 
 extern "C" __global__ void csr(const int* ptr, const int* idx, const float* val,
@@ -196,20 +227,24 @@ extern "C" __global__ void ge_crc(const int* ptr, const int* idx, const float* v
 
 // Adjacent 16-byte dense loads, with two independent chains of FMAs. The
 // input alignment test in tile() is essential for contiguous, offset views.
-template<int V>
+template<int V, bool SORTED = false>
 __device__ __forceinline__ void vector_row(const int* __restrict__ ptr,
                                          const int* __restrict__ idx,
                                          const float* __restrict__ val,
                                          const float4* __restrict__ b,
-                                         float4* __restrict__ c, int m, int vectors) {
+                                         float4* __restrict__ c, int m, int vectors,
+                                         const int* __restrict__ order = nullptr) {
     const I t = tid();
     const int width = V ? V : vectors;
-    const I row = t / width;
-    if (row >= m) return;
-    const int col = int(t - row*width);
+    const I pos = t / width;
+    if (pos >= m) return;
+    // SORTED: the CSR arrays are in first-column order, so neighbouring threads
+    // need neighbouring dense rows. Each output row keeps its original index.
+    const I row = SORTED ? I(order[pos]) : pos;
+    const int col = int(t - pos*width);
     float4 s = {}, u = {};
-    int p = ptr[row];
-    const int end = ptr[row+1];
+    int p = ptr[pos];
+    const int end = ptr[pos+1];
     #pragma unroll 2
     for (; p <= end-2; p += 2) {
         const float a0 = val[p], a1 = val[p+1];
@@ -224,17 +259,21 @@ __device__ __forceinline__ void vector_row(const int* __restrict__ ptr,
         s.x += a*x.x; s.y += a*x.y; s.z += a*x.z; s.w += a*x.w;
     }
     s.x += u.x; s.y += u.y; s.z += u.z; s.w += u.w;
-    c[t] = s;
+    c[row*width + col] = s;
 }
 
-extern "C" __global__ void tile(const int* ptr, const int* idx, const float* val,
-                                const float* b, float* c, int m, int k) {
+// Shared body of tile() and tile_sorted(). order is used only when SORTED.
+template<bool SORTED>
+__device__ __forceinline__ void tile_body(const int* ptr, const int* idx, const float* val,
+                                          const float* b, float* c, int m, int k,
+                                          const int* order) {
     if (k == 1) {
-        const I row = tid();
-        if (row >= m) return;
+        const I pos = tid();
+        if (pos >= m) return;
+        const I row = SORTED ? I(order[pos]) : pos;
         float sum = 0;
         #pragma unroll 4
-        for (I p = ptr[row]; p < ptr[row+1]; ++p)
+        for (I p = ptr[pos]; p < ptr[pos+1]; ++p)
             sum += val[p]*b[idx[p]];
         c[row] = sum;
         return;
@@ -242,19 +281,31 @@ extern "C" __global__ void tile(const int* ptr, const int* idx, const float* val
     if ((k & 3) != 0 || ((reinterpret_cast<unsigned long long>(b) |
                           reinterpret_cast<unsigned long long>(c)) & 15ull) != 0) {
         // The grid has ceil(k/4) threads per row for both mappings.
-        row_tile<4>(ptr, idx, val, b, c, m, k);
+        row_tile<4, SORTED>(ptr, idx, val, b, c, m, k, order);
         return;
     }
     const float4* x = reinterpret_cast<const float4*>(b);
     float4* y = reinterpret_cast<float4*>(c);
     // Strength-reduce row and vector offsets for common power-of-two widths.
     switch (k) {
-        case 4:  vector_row<1>(ptr,idx,val,x,y,m,1); break;
-        case 16: vector_row<4>(ptr,idx,val,x,y,m,4); break;
-        case 32: vector_row<8>(ptr,idx,val,x,y,m,8); break;
-        case 64: vector_row<16>(ptr,idx,val,x,y,m,16); break;
-        default: vector_row<0>(ptr,idx,val,x,y,m,k/4);
+        case 4:  vector_row<1, SORTED>(ptr,idx,val,x,y,m,1,order); break;
+        case 16: vector_row<4, SORTED>(ptr,idx,val,x,y,m,4,order); break;
+        case 32: vector_row<8, SORTED>(ptr,idx,val,x,y,m,8,order); break;
+        case 64: vector_row<16, SORTED>(ptr,idx,val,x,y,m,16,order); break;
+        default: vector_row<0, SORTED>(ptr,idx,val,x,y,m,k/4,order);
     }
+}
+
+extern "C" __global__ void tile(const int* ptr, const int* idx, const float* val,
+                                const float* b, float* c, int m, int k) {
+    tile_body<false>(ptr, idx, val, b, c, m, k, nullptr);
+}
+
+// R5b. Tile over the rows in first-column order; C rows keep their indices.
+extern "C" __global__ void tile_sorted(const int* ptr, const int* idx, const float* val,
+                                       const float* b, float* c, int m, int k,
+                                       const int* order) {
+    tile_body<true>(ptr, idx, val, b, c, m, k, order);
 }
 
 // Each block processes up to four rows and T columns. Short rows stay
@@ -452,17 +503,22 @@ extern "C" __global__ void balance_merge(const int* rows, const float* parts,
 // sparsity patterns, the second result reuses the first dense load. The
 // equality check is per tap; no structural assumptions are made on values.
 // Different row lengths finish independently. The last row may be unpaired.
-template<int V>
+template<int V, bool SORTED = false>
 __device__ __forceinline__ void pair_vector(const int* ptr, const int* idx,
                                            const float* val, const float4* b, float4* c,
-                                           int m, int vectors) {
+                                           int m, int vectors, const int* order = nullptr) {
     const I t = tid();
     const int width = V ? V : vectors;
-    const I pair = t/width, r = 2*pair;
-    if (r >= m) return;
+    const I pair = t/width, pos = 2*pair;
+    if (pos >= m) return;
     const I h = t-pair*width;
-    I p = ptr[r], q = ptr[r+1];
-    const I end0 = q, end1 = r+1<m ? ptr[r+2] : q;
+    // SORTED: the pair is two neighbouring rows of the first-column order;
+    // the loads stay contiguous and each output row keeps its original index.
+    const bool two = pos+1 < m;
+    const I r = SORTED ? I(order[pos]) : pos;
+    const I r1 = SORTED ? (two ? I(order[pos+1]) : r) : pos+1;
+    I p = ptr[pos], q = ptr[pos+1];
+    const I end0 = q, end1 = two ? ptr[pos+2] : q;
     const I common = (end0-p < end1-q) ? end0-p : end1-q;
     float4 s = {}, u = {};
     #pragma unroll 4
@@ -486,23 +542,26 @@ __device__ __forceinline__ void pair_vector(const int* ptr, const int* idx,
         extra.x += a*x.x; extra.y += a*x.y; extra.z += a*x.z; extra.w += a*x.w;
     }
     c[r*width+h] = longer ? extra : s;
-    if (r+1<m) c[(r+1)*width+h] = longer ? u : extra;
+    if (two) c[r1*width+h] = longer ? u : extra;
 }
 
-extern "C" __global__ void compact(const int* ptr, const int* idx, const float* val,
-                                   const float* b, float* c, int m, int k) {
+// Shared body of compact() and compact_sorted(). order is used only when SORTED.
+template<bool SORTED>
+__device__ __forceinline__ void compact_body(const int* ptr, const int* idx, const float* val,
+                                             const float* b, float* c, int m, int k,
+                                             const int* order) {
     if ((k&3) != 0 || ((reinterpret_cast<unsigned long long>(b) |
                         reinterpret_cast<unsigned long long>(c)) & 15ull) != 0) {
         // Scalar width or unaligned views. Keep the same pair ownership.
         const I span=(I(k)+3)/4;
-        const I t=tid(), pair=t/span, row=2*pair, first=4*(t-pair*span);
-        if (row>=m) return;
+        const I t=tid(), pair=t/span, pos=2*pair, first=4*(t-pair*span);
+        if (pos>=m) return;
         #pragma unroll
         for (int i=0; i<2; ++i) {
-            const I r=row+i;
-            if (r>=m) return;
+            if (pos+i>=m) return;
+            const I r = SORTED ? I(order[pos+i]) : pos+i;
             float acc[4]={};
-            for (I p=ptr[r]; p<ptr[r+1]; ++p) {
+            for (I p=ptr[pos+i]; p<ptr[pos+i+1]; ++p) {
                 #pragma unroll
                 for (int h=0; h<4; ++h)
                     if (first+h<k) acc[h]+=val[p]*b[I(idx[p])*k+first+h];
@@ -516,12 +575,173 @@ extern "C" __global__ void compact(const int* ptr, const int* idx, const float* 
     const float4* x = reinterpret_cast<const float4*>(b);
     float4* y = reinterpret_cast<float4*>(c);
     switch (k) {
-        case 4:   pair_vector<1>(ptr,idx,val,x,y,m,1); break;
-        case 16:  pair_vector<4>(ptr,idx,val,x,y,m,4); break;
-        case 32:  pair_vector<8>(ptr,idx,val,x,y,m,8); break;
-        case 64:  pair_vector<16>(ptr,idx,val,x,y,m,16); break;
-        case 128: pair_vector<32>(ptr,idx,val,x,y,m,32); break;
-        default:  pair_vector<0>(ptr,idx,val,x,y,m,k/4);
+        case 4:   pair_vector<1, SORTED>(ptr,idx,val,x,y,m,1,order); break;
+        case 16:  pair_vector<4, SORTED>(ptr,idx,val,x,y,m,4,order); break;
+        case 32:  pair_vector<8, SORTED>(ptr,idx,val,x,y,m,8,order); break;
+        case 64:  pair_vector<16, SORTED>(ptr,idx,val,x,y,m,16,order); break;
+        case 128: pair_vector<32, SORTED>(ptr,idx,val,x,y,m,32,order); break;
+        default:  pair_vector<0, SORTED>(ptr,idx,val,x,y,m,k/4,order);
     }
 }
+
+extern "C" __global__ void compact(const int* ptr, const int* idx, const float* val,
+                                   const float* b, float* c, int m, int k) {
+    compact_body<false>(ptr, idx, val, b, c, m, k, nullptr);
+}
+
+// R5b. Compact over row pairs of the first-column order; C rows keep their indices.
+extern "C" __global__ void compact_sorted(const int* ptr, const int* idx, const float* val,
+                                          const float* b, float* c, int m, int k,
+                                          const int* order) {
+    compact_body<true>(ptr, idx, val, b, c, m, k, order);
+}
+#endif
+
+// R5. Wide-column kernels and the row-group union layout. Wide kernels are
+// launched only for 64 and 128 columns; the host wrapper rejects other widths.
+#if defined(__CUDACC__) || defined(__CUDACC_RTC__) || defined(SPMM_R5_EMULATOR)
+
+#if defined(SPMM_R5_EMULATOR)
+struct alignas(8) float2 { float x, y; };
+#endif
+
+// V floats per lane: a float2 at 64 columns, a float4 at 128 columns.
+template<int V> struct Vec;
+template<> struct Vec<2> {
+    using T = float2;
+    __device__ __forceinline__ static T zero() { return T{0.f, 0.f}; }
+    __device__ __forceinline__ static T load(const float* p, bool aligned) {
+        return aligned ? *reinterpret_cast<const T*>(p) : T{p[0], p[1]};
+    }
+    __device__ __forceinline__ static T fma(T a, float w, T x) {
+        return T{a.x + w*x.x, a.y + w*x.y};
+    }
+    __device__ __forceinline__ static T add(T a, T b) { return T{a.x + b.x, a.y + b.y}; }
+    __device__ __forceinline__ static void store(float* p, T v, bool aligned) {
+        if (aligned) *reinterpret_cast<T*>(p) = v; else { p[0] = v.x; p[1] = v.y; }
+    }
+};
+template<> struct Vec<4> {
+    using T = float4;
+    __device__ __forceinline__ static T zero() { return T{0.f, 0.f, 0.f, 0.f}; }
+    __device__ __forceinline__ static T load(const float* p, bool aligned) {
+        return aligned ? *reinterpret_cast<const T*>(p) : T{p[0], p[1], p[2], p[3]};
+    }
+    __device__ __forceinline__ static T fma(T a, float w, T x) {
+        return T{a.x + w*x.x, a.y + w*x.y, a.z + w*x.z, a.w + w*x.w};
+    }
+    __device__ __forceinline__ static T add(T a, T b) {
+        return T{a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w};
+    }
+    __device__ __forceinline__ static void store(float* p, T v, bool aligned) {
+        if (aligned) *reinterpret_cast<T*>(p) = v;
+        else { p[0] = v.x; p[1] = v.y; p[2] = v.z; p[3] = v.w; }
+    }
+};
+
+// One warp owns one row and all its columns. COOP: SEG consecutive lanes read
+// one CSR segment, then every lane receives all SEG (index, value) pairs by
+// shuffle and applies them to its own column vector. !COOP: each lane reads
+// every index and value itself (vectorization and mapping only). Even and odd
+// entries use two accumulator chains. CSR order is kept within each chain and
+// across the whole row. No block barrier, partial sum or second launch.
+template<int K, int SEG, int WPB, bool COOP, bool SORTED = false>
+__global__ void wide_rows(const int* __restrict__ ptr, const int* __restrict__ idx,
+                          const float* __restrict__ val, const float* __restrict__ b,
+                          float* __restrict__ c, int m, const int* __restrict__ order = nullptr) {
+    constexpr int V = K/32;
+    using F = Vec<V>;
+    using T = typename F::T;
+    const int lane = threadIdx.x & 31;
+    const I pos = I(blockIdx.x)*WPB + (threadIdx.x >> 5);
+    if (pos >= m) return;  // uniform for the whole warp
+    // SORTED: the CSR arrays are in first-column order; the warp of sorted row
+    // pos writes the original row order[pos].
+    const I row = SORTED ? I(order[pos]) : pos;
+    const bool aligned = ((reinterpret_cast<unsigned long long>(b) |
+                          reinterpret_cast<unsigned long long>(c)) & 15ull) == 0;
+    const I first = ptr[pos], end = ptr[pos+1];
+    T acc = F::zero(), other = F::zero();
+    I p = first;
+    if (COOP) {
+        for (; p < end; p += SEG) {
+            // A short tail: lanes beyond it carry an inactive entry. All 32
+            // lanes take every shuffle in the same order with the full mask.
+            const int count = (end - p < SEG) ? int(end - p) : SEG;
+            int col = 0;
+            float a = 0.f;
+            if (lane < count) { col = idx[p+lane]; a = val[p+lane]; }
+            #pragma unroll
+            for (int s = 0; s < SEG; ++s) {
+                const int j = __shfl_sync(0xffffffffu, col, s);
+                const float w = __shfl_sync(0xffffffffu, a, s);
+                if (s < count) {
+                    const T x = F::load(b + I(j)*K + lane*V, aligned);
+                    if (s & 1) other = F::fma(other, w, x); else acc = F::fma(acc, w, x);
+                }
+            }
+        }
+    } else {
+        for (; p + 2 <= end; p += 2) {
+            const T x = F::load(b + I(idx[p])*K + lane*V, aligned);
+            const T y = F::load(b + I(idx[p+1])*K + lane*V, aligned);
+            acc = F::fma(acc, val[p], x);
+            other = F::fma(other, val[p+1], y);
+        }
+        if (p < end)
+            acc = F::fma(acc, val[p], F::load(b + I(idx[p])*K + lane*V, aligned));
+    }
+    F::store(c + row*K + lane*V, F::add(acc, other), aligned);
+}
+
+// R adjacent rows share one sorted union of columns. Record u is five words:
+// [column, w_0 .. w_{R-1}] with zeros for absent entries; uptr indexes records.
+// One warp owns one group. Each union column loads one B row, used for up to R
+// output rows. A row's own weights appear in increasing column order, which is
+// its CSR order. The last group masks rows beyond m; empty rows still write 0.
+template<int R, int K, int WPB>
+__global__ void union_rows(const int* __restrict__ uptr, const int* __restrict__ cols,
+                           const float* __restrict__ weights, const float* __restrict__ b,
+                           float* __restrict__ c, int groups, int m) {
+    constexpr int V = K/32;
+    using F = Vec<V>;
+    using T = typename F::T;
+    const int lane = threadIdx.x & 31;
+    const I g = I(blockIdx.x)*WPB + (threadIdx.x >> 5);
+    if (g >= groups) return;  // uniform for the whole warp
+    const int base = R*int(g), rows = (base + R <= m) ? R : int(m - base);
+    const bool aligned = ((reinterpret_cast<unsigned long long>(b) |
+                          reinterpret_cast<unsigned long long>(c)) & 15ull) == 0;
+    T acc[R];
+    #pragma unroll
+    for (int r = 0; r < R; ++r) acc[r] = F::zero();
+    const I end = uptr[g+1];
+    for (I u = uptr[g]; u < end; ++u) {
+        const int col = cols[5*u];  // warp-uniform
+        const T x = F::load(b + I(col)*K + lane*V, aligned);
+        #pragma unroll
+        for (int r = 0; r < R; ++r)
+            acc[r] = F::fma(acc[r], weights[5*u + r], x);
+    }
+    #pragma unroll
+    for (int r = 0; r < R; ++r)
+        if (r < rows) F::store(c + I(base+r)*K + lane*V, acc[r], aligned);
+}
+
+#define SPMM_WIDE(K, SEG, WPB) extern "C" __global__ void wide_##K##_##SEG##_##WPB(const int* ptr, const int* idx, const float* val,         const float* b, float* c, int m) { wide_rows<K, SEG, WPB, true>(ptr, idx, val, b, c, m); }
+#define SPMM_VEC(K, WPB) extern "C" __global__ void vec_##K##_##WPB(const int* ptr, const int* idx, const float* val,         const float* b, float* c, int m) { wide_rows<K, 1, WPB, false>(ptr, idx, val, b, c, m); }
+#define SPMM_WIDE_SORTED(K, SEG, WPB) extern "C" __global__ void wide_sorted_##K##_##SEG##_##WPB(const int* ptr, const int* idx, const float* val,         const float* b, float* c, int m, const int* order) { wide_rows<K, SEG, WPB, true, true>(ptr, idx, val, b, c, m, order); }
+#define SPMM_UNION(R, K, WPB) extern "C" __global__ void union##R##_##K##_##WPB(const int* uptr, const int* cols, const float* weights,         const float* b, float* c, int groups, int m) { union_rows<R, K, WPB>(uptr, cols, weights, b, c, groups, m); }
+SPMM_WIDE(64, 8, 4)  SPMM_WIDE(64, 8, 8)   SPMM_WIDE(64, 16, 4)  SPMM_WIDE(64, 16, 8)
+SPMM_WIDE(64, 32, 4) SPMM_WIDE(64, 32, 8)  SPMM_WIDE(128, 8, 4)  SPMM_WIDE(128, 8, 8)
+SPMM_WIDE(128, 16, 4) SPMM_WIDE(128, 16, 8) SPMM_WIDE(128, 32, 4) SPMM_WIDE(128, 32, 8)
+SPMM_VEC(64, 4)  SPMM_VEC(64, 8)  SPMM_VEC(128, 4)  SPMM_VEC(128, 8)
+// R5b. Locked wide configuration only (segment 16, four warps per block).
+SPMM_WIDE_SORTED(64, 16, 4)  SPMM_WIDE_SORTED(128, 16, 4)
+SPMM_UNION(4, 64, 4)  SPMM_UNION(4, 64, 8)  SPMM_UNION(4, 128, 4)  SPMM_UNION(4, 128, 8)
+SPMM_UNION(2, 64, 4)  SPMM_UNION(2, 64, 8)  SPMM_UNION(2, 128, 4)  SPMM_UNION(2, 128, 8)
+#undef SPMM_WIDE
+#undef SPMM_VEC
+#undef SPMM_WIDE_SORTED
+#undef SPMM_UNION
 #endif

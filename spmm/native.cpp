@@ -211,3 +211,190 @@ extern "C" int signature4(int m, const i32* p, const i32* j, double* out) {
     if (nnz>=28*idx(m)) return 6;
     return 7;
 }
+
+// R5. Merge R adjacent sorted rows into one sorted union of columns. Record u
+// is [column, w_0 .. w_{R-1}]; weights of absent columns stay zero. uptr holds
+// one offset per group plus the total. Each row's own weights therefore appear
+// in its CSR order. Returns the number of union columns. The caller sizes rec
+// for the worst case 5*nnz words; only the used prefix is transferred.
+template<bool Write>
+static int union_merge(int m, int R, const i32* p, const i32* j, const float* a,
+                       i32* uptr, i32* rec) {
+    const int groups = (m + R - 1) / R;
+    idx u = 0;
+    if (Write) uptr[0] = 0;
+    for (int g = 0; g < groups; ++g) {
+        const int base = R * g, rows = std::min(R, m - base);
+        idx pos[4];
+        for (int r = 0; r < rows; ++r) pos[r] = p[base + r];
+        while (true) {
+            int col = INT32_MAX;
+            for (int r = 0; r < rows; ++r)
+                if (pos[r] < p[base + r + 1]) col = std::min(col, j[pos[r]]);
+            if (col == INT32_MAX) break;
+            if (Write) {
+                i32* out = rec + 5 * u;
+                out[0] = col;
+                // The record always has four weight words, also for two-row groups.
+                for (int r = 0; r < 4; ++r) out[1 + r] = 0;
+                for (int r = 0; r < rows; ++r) {
+                    float w = 0.f;
+                    if (pos[r] < p[base + r + 1] && j[pos[r]] == col) {
+                        w = a[pos[r]];
+                        ++pos[r];
+                    }
+                    std::memcpy(out + 1 + r, &w, 4);
+                }
+            } else {
+                for (int r = 0; r < rows; ++r)
+                    if (pos[r] < p[base + r + 1] && j[pos[r]] == col) ++pos[r];
+            }
+            ++u;
+        }
+        if (Write) uptr[g + 1] = i32(u);
+    }
+    return int(u);
+}
+extern "C" int union_pack(int m, int R, const i32* p, const i32* j, const float* a,
+                          i32* uptr, i32* rec) {
+    return union_merge<true>(m, R, p, j, a, uptr, rec);
+}
+// Exact potential reuse nnz/U for the persisted feature record. No output.
+extern "C" int union_size(int m, int R, const i32* p, const i32* j) {
+    return union_merge<false>(m, R, p, j, nullptr, nullptr, nullptr);
+}
+
+// R5b. Pointer-only row statistics for the conservative schedule; no index is
+// read. out: [0] mean [1] CV [2] longest [3] nnz beyond 128 per row / nnz
+// [4] nnz share of rows of length >= 256 [5] empty-row share.
+// Eight rows per step with independent accumulators and no data-dependent
+// branch: the scan runs inside every timed job of that schedule.
+extern "C" void pointer_stats(int m, const i32* p, double* out) {
+    idx sum = 0, squares = 0, spill = 0, lng = 0, empty = 0;
+    int longest = 0;
+    int r = 0;
+    for (; r + 8 <= m; r += 8) {
+        idx s = 0, q = 0, sp = 0, lg = 0;
+        int lo = longest, em = 0;
+        for (int i = 0; i < 8; ++i) {
+            // Lengths are non-negative for canonical CSR.
+            const int len = p[r+i+1] - p[r+i];
+            const int over = len - 128;
+            s += len;
+            q += idx(len) * len;
+            sp += over & -(int)(over > 0);
+            lo = std::max(lo, len);
+            lg += len & -(int)(len >= 256);
+            em += (int)(len == 0);
+        }
+        sum += s; squares += q; spill += sp; lng += lg; longest = lo; empty += em;
+    }
+    for (; r < m; ++r) {
+        const int len = p[r+1] - p[r];
+        longest = std::max(longest, len);
+        spill += std::max(0, len - 128);
+        sum += len;
+        squares += idx(len) * len;
+        if (len >= 256) lng += len;
+        if (!len) ++empty;
+    }
+    const double mu = double(sum) / m;
+    out[0] = mu;
+    out[1] = mu ? std::sqrt(std::max(0., double(squares) / m - mu * mu)) / mu : 0;
+    out[2] = double(longest);
+    out[3] = sum ? double(spill) / sum : 0.;
+    out[4] = sum ? double(lng) / sum : 0.;
+    out[5] = double(empty) / m;
+}
+
+// R5. One pass over the row pointers for size and length statistics, then at
+// most 128 equally spaced samples for structure, locality and overlap. The
+// pair statistics and class thresholds repeat signature4 exactly, so the
+// exported record reconstructs every routing decision without the CSR.
+// out (optional): [0] excess128 [1] pair_match [2] narrow_share [3] mean
+// [4] CV [5] longest [6] mean sampled span [7] sampled items/union
+// [8] sampled items [9] sampled groups.
+extern "C" int signature5(int m, const i32* p, const i32* j, double* out) {
+    int longest = 0;
+    idx spill = 0, sum = 0, squares = 0;
+    // Same branch-free eight-row step as pointer_stats; identical results.
+    for (int r = 0; r + 8 <= m; r += 8) {
+        idx s = 0, q = 0, sp = 0;
+        int lo = longest;
+        for (int i = 0; i < 8; ++i) {
+            const int len = p[r+i+1] - p[r+i];
+            const int over = len - 128;
+            s += len;
+            q += idx(len) * len;
+            sp += over & -(int)(over > 0);
+            lo = std::max(lo, len);
+        }
+        sum += s; squares += q; spill += sp; longest = lo;
+    }
+    for (int r = m & ~7; r < m; ++r) {
+        const int len = p[r+1] - p[r];
+        longest = std::max(longest, len);
+        spill += std::max(0, len - 128);
+        sum += len;
+        squares += idx(len) * len;
+    }
+    const idx nnz = p[m];
+    const int pairs = m / 2, count = std::min(pairs, 128);
+    int equal = 0, samples = 0, narrow = 0, active = 0;
+    for (int s = 0; s < count; ++s) {
+        int r = 2 * int((idx(2*s + 1) * pairs) / (2 * count));
+        int l = p[r], b = p[r+1], e = p[r+2];
+        int n = std::min(8, std::max(b - l, e - b));
+        for (int i = 0; i < n; ++i) {
+            if (i < b - l && i < e - b && j[l+i] == j[b+i]) equal++;
+        }
+        samples += n;
+        if (b > l) { active++; narrow += j[b-1] - j[l] < 1024; }
+        if (e > b) { active++; narrow += j[e-1] - j[b] < 1024; }
+    }
+    // Four-row groups, at most 32 entries per row: local column span and the
+    // union of the sampled prefixes. Fixed stride, independent of values.
+    const idx groups = idx(m + 3) / 4, probed = std::min<idx>(groups, 128);
+    idx items = 0, uniq = 0, lives = 0;
+    double span = 0;
+    for (idx s = 0; s < probed; ++s) {
+        const int r = 4 * int((idx(2*s + 1) * groups) / (2 * probed));
+        const int rows = std::min(4, m - r);
+        idx pos[4];
+        int len[4];
+        for (int i = 0; i < rows; ++i) {
+            len[i] = std::min(32, int(p[r+i+1] - p[r+i]));
+            pos[i] = p[r+i];
+            if (len[i] > 0) { lives++; span += double(j[pos[i]+len[i]-1] - j[pos[i]]); }
+        }
+        while (true) {
+            int col = INT32_MAX;
+            for (int i = 0; i < rows; ++i)
+                if (pos[i] < p[r+i] + len[i]) col = std::min(col, j[pos[i]]);
+            if (col == INT32_MAX) break;
+            uniq++;
+            for (int i = 0; i < rows; ++i)
+                if (pos[i] < p[r+i] + len[i] && j[pos[i]] == col) { pos[i]++; items++; }
+        }
+    }
+    if (out) {
+        const double mu = double(sum) / m;
+        out[0] = double(spill);
+        out[1] = samples ? double(equal) / samples : 0.;
+        out[2] = active ? double(narrow) / active : 0.;
+        out[3] = mu;
+        out[4] = mu ? std::sqrt(std::max(0., double(squares) / m - mu * mu)) / mu : 0;
+        out[5] = double(longest);
+        out[6] = lives ? span / lives : 0.;
+        out[7] = uniq ? double(items) / uniq : 0.;
+        out[8] = double(items);
+        out[9] = double(probed);
+    }
+    if (nnz < 65536) return 0;
+    if (longest >= 4096) return 1;
+    if (longest >= 256 && 100 * spill >= nnz) return 2;
+    if (samples && 2 * equal >= samples) return 3;
+    if (nnz <= 8 * idx(m)) return active && 2 * narrow >= active ? 4 : 5;
+    if (nnz >= 28 * idx(m)) return 6;
+    return 7;
+}

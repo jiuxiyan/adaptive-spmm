@@ -18,6 +18,27 @@ _SEGMENT = 128
 _NAMES = ("csr", "csr4", "bsr", "sell", "split_part", "split_finish", "ge_crc", "warp_row")
 _V3_NAMES = ("tile", "stripe")
 _V4_NAMES = ("balance", "compact", "balance_merge")
+# R5. Wide-column and union kernels exist for 64 and 128 columns only. The
+# host wrapper rejects other widths instead of relabelling a fallback.
+_R5_WIDTHS = (64, 128)
+_R5_NAMES = tuple(f"wide_{k}_{s}_{w}" for k in _R5_WIDTHS for s in (8, 16, 32) for w in (4, 8)) \
+    + tuple(f"vec_{k}_{w}" for k in _R5_WIDTHS for w in (4, 8)) \
+    + tuple(f"union{r}_{k}_{w}" for r in (2, 4) for k in _R5_WIDTHS for w in (4, 8))
+# Launch configuration compared on all twelve calibration inputs (development
+# search, never on test data) and locked before the formal run: cooperative
+# segment length and warps per block. Values are geometric-mean call times
+# relative to the best fixed path of each input, 12 inputs per width.
+#   wide 8,4  1.060 / 1.015   wide 16,4  1.057 / 1.011   wide 32,4  1.076 / 1.011
+#   wide 8,8  1.063 / 1.018   wide 16,8  1.063 / 1.011   wide 32,8  1.085 / 1.013
+#   (64 columns / 128 columns). vec 4 warps 1.015 / 1.007, 8 warps 1.016 / 1.007.
+#   union4 4 warps 1.079 / 1.024, 8 warps 1.077 / 1.035.
+R5_WIDE = dict(segment=16, warps=4)
+R5_VEC_WARPS, R5_UNION_WARPS = 4, 4
+# R5b. First-column-order variants: the key kernel, the two row kernels and
+# the locked wide configuration. Rows are visited in stable first-column order
+# and every output row keeps its index.
+_R5B_NAMES = ("first_column", "permute_rows", "tile_sorted", "compact_sorted") + tuple(
+    f"wide_sorted_{k}_{R5_WIDE['segment']}_{R5_WIDE['warps']}" for k in _R5_WIDTHS)
 _SOURCE = Path(__file__).with_name("cuda_kernels.cu")
 
 
@@ -268,6 +289,17 @@ class CUDA:
     v3_methods = _V3_NAMES + ("packed_csr", "packed_csr4")
     packed_library = ("packed_cusparse",)
     v4_methods = ("balance", "compact")
+    # R5. Direct paths upload the three CSR arrays without a host packet.
+    # Union paths build the row-group format on the host in a pinned buffer.
+    r5_direct = ("direct_tile", "direct_compact", "direct_wide", "direct_vec")
+    r5_packed = ("packed_wide",)
+    r5_union = ("union4", "union2")
+    r5_wide_only = ("direct_wide", "packed_wide", "direct_vec", "union4", "union2", "sorted_wide")
+    # R5b. Direct paths whose kernel visits the rows in first-column order.
+    r5_sorted = ("sorted_tile", "sorted_compact", "sorted_wide")
+    # Set only by the R5 transfer diagnostics ("static" or "query"); None keeps
+    # the production budget basis of every path.
+    budget_override = None
 
     def __init__(self):
         try:
@@ -283,7 +315,8 @@ class CUDA:
         self._packed_limit = int(properties["totalGlobalMem"]) * 85 // 100
         self.lib = _CuSparse(cp)
         self.module = cp.RawModule(code=_SOURCE.read_text(encoding="utf-8"), options=("--std=c++17",))
-        self.kernel = {name: self.module.get_function(name) for name in _NAMES + _V3_NAMES + _V4_NAMES}
+        self.kernel = {name: self.module.get_function(name)
+                       for name in _NAMES + _V3_NAMES + _V4_NAMES + _R5_NAMES + _R5B_NAMES}
 
     def metadata(self):
         cp = self.xp
@@ -299,7 +332,12 @@ class CUDA:
                     cusparse_calls={"cusparse": "cusparseSpMM DEFAULT",
                                     "cusparse2": "cusparseSpMM CSR_ALG2",
                                     "spmv": "column loop cusparseSpMV DEFAULT incl. layout"},
-                    dtype="float32", layout="C", split_max_nnz=_SEGMENT)
+                    dtype="float32", layout="C", split_max_nnz=_SEGMENT,
+                    r5=dict(wide_segment=R5_WIDE["segment"], wide_warps=R5_WIDE["warps"],
+                            vec_warps=R5_VEC_WARPS, union_warps=R5_UNION_WARPS,
+                            wide_widths=list(_R5_WIDTHS), union_record_bytes=20,
+                            direct="three cp.asarray uploads, memGetInfo budget",
+                            union="pinned record buffer, one memcpyAsync, memGetInfo budget"))
 
     def sync(self):
         self.xp.cuda.get_current_stream().synchronize()
@@ -327,21 +365,30 @@ class CUDA:
         if cp.cuda.Device().id != self.device_id or cp.cuda.get_current_stream().ptr != self.stream.ptr:
             raise RuntimeError("Prepare the plan on the original CUDA device and stream")
         m, n = A.shape
-        packed = method in self.v3_methods or method in self.packed_library or method in self.v4_methods
-        if not packed and method not in self.methods and method not in self.extra_methods:
+        packed = (method in self.v3_methods or method in self.packed_library
+                  or method in self.v4_methods or method in self.r5_packed)
+        staged = method in self.r5_union  # row-group format built in pinned memory
+        direct = (method in self.methods or method in self.extra_methods
+                  or method in self.r5_direct or staged or method in self.r5_sorted)
+        if not packed and not direct:
             raise ValueError(f"Unknown CUDA method: {method}")
         if not isinstance(k, (int, np.integer)) or min(m, n, k) <= 0:
             raise ValueError("Expected positive dimensions and integer width")
         k = int(k)
+        if method in self.r5_wide_only and k not in _R5_WIDTHS:
+            # A scalar or packet fallback must never be reported as a wide kernel.
+            raise ValueError(f"{method} supports only 64 and 128 columns, got {k}")
         if max(m, n, k, A.nnz) > _I32:
             raise ValueError("CUDA sparse dimensions/nnz exceed int32")
         if A.format != "csr" or A.dtype != np.float32 or A.indptr.dtype != np.int32 \
                 or A.indices.dtype != np.int32 or not A.has_canonical_format:
             raise ValueError("Expected canonical CSR FP32 with int32 indices and offsets")
-        if packed:
-            # No memGetInfo round trip on every plan. This static ceiling is
-            # independent of *current* free memory. The CuPy allocator still
-            # enforces actual availability, including memory-pool limits.
+        # Production basis: packet paths use a static ceiling, with no memGetInfo
+        # round trip on every plan, independent of *current* free memory. The
+        # CuPy allocator still enforces actual availability. The R5 transfer
+        # diagnostics may put either kind on the other basis.
+        query = (not packed) if self.budget_override is None else self.budget_override == "query"
+        if not query:
             budget = self._packed_limit - 4*m*k
         else:
             free, _ = cp.cuda.runtime.memGetInfo()
@@ -352,9 +399,11 @@ class CUDA:
         _require(0, budget)
         if A.nnz == 0:
             run = lambda b: cp.zeros((m, k), dtype=cp.float32)
-        elif packed:
+        elif packed or staged:
             try:
-                run = self._prepare_packed(A, k, method, budget)
+                # Both kinds use a pinned staging buffer that the allocator may deny.
+                run = (self._prepare_packed(A, k, method, budget) if packed
+                       else self._prepare_union(A, k, method, budget))
             except cp.cuda.memory.OutOfMemoryError as exc:
                 raise MemoryError("CUDA allocation failed for packed CSR") from exc
             except cp.cuda.runtime.CUDARuntimeError as exc:
@@ -366,6 +415,8 @@ class CUDA:
             _require(resident, budget)
             sparse = tuple(cp.asarray(t, order="C") for t in (A.indptr, A.indices, A.data))
             run = _LibraryPlan(cp, self.lib, sparse, m, n, k, method, budget - resident)
+        elif method in self.r5_direct or method in self.r5_sorted:
+            run = self._prepare_direct(A, k, method, budget)
         else:
             run = self._prepare_kernel(A, k, method, budget)
 
@@ -394,7 +445,11 @@ class CUDA:
             if method in self.packed_library:
                 return _LibraryPlan(cp, self.lib, data, m, n, k, "cusparse",
                                     budget - resident - extra)
-            launch = self._v3_launch(method, data, m, k)
+            if method in self.r5_packed:
+                # Packet upload, then the wide kernel. Named as its direct twin.
+                launch = self._v5_launch(method.removeprefix("packed_"), data, m, k)
+            else:
+                launch = self._v3_launch(method, data, m, k)
         shape = (m, k)
         empty, dtype = cp.empty, cp.float32
 
@@ -404,21 +459,159 @@ class CUDA:
             return c
         return run
 
+    def _prepare_direct(self, a, k, method, budget):
+        """R5. Three separate CSR uploads and no host packet. The kernel, grid,
+        block and output allocation are those of the packet variant."""
+        cp = self.xp
+        m = a.shape[0]
+        _require(4*(m+1) + 8*a.nnz, budget)
+        # Keep the pageable sources alive until the staging copy has read them.
+        sources = (a.indptr, a.indices, a.data)
+        data = tuple(cp.asarray(x, order="C") for x in sources)
+        if method == "direct_tile":
+            launch = self._v3_launch("tile", data, m, k)
+        elif method == "direct_compact":
+            launch = self._compact_launch(data, m, k)
+        elif method in self.r5_sorted:
+            launch = self._sorted_launch(method.removeprefix("sorted_"), data, m, k)
+        else:
+            launch = self._v5_launch(method.removeprefix("direct_"), data, m, k)
+        shape = (m, k)
+
+        def run(b, _sources=sources):
+            c = cp.empty(shape, dtype=cp.float32)
+            launch(b, c)
+            return c
+        return run
+
+    def _sorted_arrays(self, data, m):
+        """R5b. The CSR arrays in stable first-column order, and the original
+        index of every sorted row. The permutation runs on the device."""
+        cp = self.xp
+        ptr, idx, val = data
+        first = cp.empty(m, dtype=cp.int32)
+        self.kernel["first_column"](((m+255)//256,), (256,), (ptr, idx, first, np.int32(m)))
+        order = cp.argsort(first, kind="stable").astype(cp.int32)
+        del first
+        sptr = cp.empty(m+1, dtype=cp.int32)
+        cp.cumsum(ptr[1:][order] - ptr[:m][order], dtype=cp.int32, out=sptr[1:])
+        sptr[0] = 0
+        sidx, sval = cp.empty_like(idx), cp.empty_like(val)
+        nnz = int(idx.size)
+        if nnz:
+            self.kernel["permute_rows"](((nnz+255)//256,), (256,),
+                                         (ptr, idx, val, sptr, ptr[order], sidx, sval,
+                                          np.int32(m), np.int32(nnz)))
+        return (sptr, sidx, sval), order
+
+    def _sorted_launch(self, name, data, m, k):
+        """R5b. Kernel, grid and block of the natural-order twin. The CSR arrays
+        are stored in first-column order; each output row keeps its index."""
+        if name == "wide":
+            if k not in _R5_WIDTHS:
+                raise ValueError(f"sorted_wide supports only 64 and 128 columns, got {k}")
+            warps = R5_WIDE["warps"]
+            fn = self.kernel[f"wide_sorted_{k}_{R5_WIDE['segment']}_{warps}"]
+            blocks, block = (m + warps - 1)//warps, (32*warps,)
+        elif name == "tile":
+            fn, blocks, block = self.kernel["tile_sorted"], (m*k + 255)//256, (256,)
+        elif name == "compact":
+            tasks = ((m+1)//2)*((k+3)//4)
+            fn, blocks, block = self.kernel["compact_sorted"], (tasks+127)//128, (128,)
+        else:
+            raise ValueError(name)
+        if blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        arrays, order = self._sorted_arrays(data, m)
+        M, K = np.int32(m), np.int32(k)
+
+        def launch(b, c, _arrays=arrays, _order=order):
+            if name == "wide":
+                fn((blocks,), block, (*_arrays, b, c, M, _order))
+            else:
+                fn((blocks,), block, (*_arrays, b, c, M, K, _order))
+        return launch
+
+    def _prepare_union(self, a, k, method, budget):
+        """R5. R adjacent rows share one sorted column list. One pinned record
+        buffer is sized for the worst case (no shared column), filled in place
+        by a native loop, and only its used prefix is transferred."""
+        from .cpu_backend import native
+        cp = self.xp
+        m = a.shape[0]
+        if k not in _R5_WIDTHS:
+            raise ValueError(f"{method} supports only 64 and 128 columns, got {k}")
+        r = 4 if method == "union4" else 2
+        groups = (m + r - 1)//r
+        head = ((groups + 1) + 3) & ~3   # float words of the records stay 16-byte aligned
+        words = head + 5*a.nnz
+        _require(4*words, budget)
+        host = np.frombuffer(cp.cuda.alloc_pinned_memory(4*words), dtype=np.int32, count=words)
+        count = int(native().union_pack(m, r, a.indptr.ctypes.data, a.indices.ctypes.data,
+                                        a.data.ctypes.data, host.ctypes.data,
+                                        host[head:].ctypes.data))
+        if count > a.nnz or (count == 0) != (a.nnz == 0):
+            raise RuntimeError("invalid union size")
+        used = head + 5*count
+        device = cp.empty(used, dtype=cp.int32)
+        # The plan owns the staging buffer; the stream orders copy before kernel.
+        cp.cuda.runtime.memcpyAsync(device.data.ptr, host.ctypes.data, 4*used,
+                                    cp.cuda.runtime.memcpyHostToDevice, self.stream.ptr)
+        uptr, cols = device[:groups+1], device[head:]
+        weights = device[head+1:].view(cp.float32)
+        warps = R5_UNION_WARPS
+        blocks = (groups + warps - 1)//warps
+        if blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        fn = self.kernel[f"union{r}_{k}_{warps}"]
+        M, G = np.int32(m), np.int32(groups)
+
+        def run(b, _staging=host):
+            c = cp.empty((m, k), dtype=cp.float32)
+            fn((blocks,), (32*warps,), (uptr, cols, weights, b, c, G, M))
+            return c
+        return run
+
+    def _v5_launch(self, name, data, m, k):
+        """Wide-column CSR kernels: one warp per row, locked launch shape."""
+        if k not in _R5_WIDTHS:
+            raise ValueError(f"{name} supports only 64 and 128 columns, got {k}")
+        if name == "wide":
+            warps = R5_WIDE["warps"]
+            fn = self.kernel[f"wide_{k}_{R5_WIDE['segment']}_{warps}"]
+        elif name == "vec":
+            warps = R5_VEC_WARPS
+            fn = self.kernel[f"vec_{k}_{warps}"]
+        else:
+            raise ValueError(name)
+        blocks = (m + warps - 1)//warps
+        if blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        M = np.int32(m)
+
+        def launch(b, c):
+            fn((blocks,), (32*warps,), (*data, b, c, M))
+        return launch
+
+    def _compact_launch(self, data, m, k):
+        """Shared by packet and direct Compact: same kernel, grid and block."""
+        tasks = ((m+1)//2)*((k+3)//4)
+        blocks = (tasks+127)//128
+        if blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        fn, grid = self.kernel["compact"], (blocks,)
+        M, K = np.int32(m), np.int32(k)
+        def launch(b, c):
+            fn(grid, (128,), (*data, b, c, M, K))
+        return launch
+
     def _v4_launch(self, method, a, k, layout, budget):
         """Groups of four warps, with signed int32 x-grid bounds."""
         m = a.shape[0]
         M, K = np.int32(m), np.int32(k)
         block = (128,)
         if method == "compact":
-            tasks = ((m+1)//2)*((k+3)//4)
-            blocks = (tasks+127)//128
-            if blocks > _I32:
-                raise OverflowError("CUDA launch grid exceeds the x dimension limit")
-            data = _upload_packet(self.xp, a, layout)
-            fn, grid = self.kernel["compact"], (blocks,)
-            def launch(b, c):
-                fn(grid, block, (*data, b, c, M, K))
-            return launch
+            return self._compact_launch(_upload_packet(self.xp, a, layout), m, k)
 
         if method != "balance":
             raise ValueError(method)
