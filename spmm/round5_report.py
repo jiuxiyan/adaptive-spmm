@@ -14,6 +14,7 @@ from statistics import geometric_mean, median
 import numpy as np
 
 from . import round5 as p, round5_design as design, schedule_v5 as sched
+from .dispatch_v5 import LARGE_ROWS
 from .large_inputs import NAMES as LARGE, SOURCES
 from .round2_report import _estimate, _read, _write
 from .round3_report import PUBLIC as PRIOR_PUBLIC, goal
@@ -26,8 +27,10 @@ SCHEDULES=design.SCHEDULES
 FIXED_SELF=('csr','csr4','warp_row','packed_csr','packed_csr4','tile','stripe','balance','compact',
             'split','ge_crc','direct_tile','direct_compact','direct_wide','packed_wide','union4',
             'direct_vec','union2','sorted_tile','sorted_compact','sorted_wide')
-SAME_KERNEL=(('csr4','packed_csr4'),('tile','direct_tile'),('compact','direct_compact'),
-             ('packed_wide','direct_wide'),('union4','union2'),('tile','compact'),('balance','compact'),
+UPLOADS=(('packed_csr4','csr4'),('tile','direct_tile'),('compact','direct_compact'),
+         ('packed_wide','direct_wide'))
+ABLATIONS=('v5_no_transfer','v5_no_wide','v5_custom','v5_oldprior')
+SAME_KERNEL=UPLOADS+(('union4','union2'),('tile','compact'),('balance','compact'),
              ('split','balance'),('cusparse','packed_cusparse'),('cusparse','cusparse2'),('cusparse','spmv'),
              ('tile','sorted_tile'),('compact','sorted_compact'),('direct_wide','sorted_wide'))
 TRACE=('budget','local','blended','predicted_blend','samples','kind','bucket')
@@ -76,7 +79,7 @@ def pair(groups,keys,scope,base,candidate,metric,rounds,protocol='wall'):
     for key in keys:
         x=groups[key].get(base,{})
         y=groups[key].get(candidate,{})
-        if not x or not y or x.keys()!=y.keys() or len(x)!=rounds:
+        if not x or x.keys()!=y.keys() or x.keys()!=set(range(rounds)):
             missing+=1
             continue
         if not all(r.get('valid',True) for group in (x,y) for r in group.values()):
@@ -121,6 +124,8 @@ def _load(folder):
     for phase in design.TEST:
         for block in ('base','wide'):
             info=json.loads((folder/f'{phase}_{block}_run.json').read_text())
+            if rounds is not None and rounds!=info['rounds']:
+                raise ValueError('inconsistent operator trial counts')
             rounds=info['rounds']
             for a in read(folder/f'{phase}_{block}_matrices.csv'):
                 meta[a['matrix']]=dict(a,phase=phase)
@@ -157,6 +162,44 @@ def _cost(case,method,rounds,ids=None):
     return median(float(g[t]['total_ms']) for t in ids)
 
 
+def _oracle(case,k,rounds):
+    """Compare eligible fixed paths. Both numerator and denominator use held trials."""
+    pools={'old':design.V4,'ext':design.candidates(k)}
+    refs={'lib':LIB,'width':W5,'v5':V5}
+    times={m:_cost(case,m,rounds) for m in (*pools['ext'],*refs.values())}
+    row={'lib_ms':times[LIB] if times[LIB] is not None else ''}
+    for label,pool in pools.items():
+        eligible=[m for m in pool if times[m] is not None]
+        pick=min(eligible,key=times.get) if eligible else ''
+        row['best_'+label]=pick
+        row['crossfit_'+label]=''
+        for prefix,ref in refs.items():
+            row[f'{prefix}_over_best_{label}']=times[ref]/times[pick] if pick and times[ref] else ''
+            row[f'{prefix}_over_crossfit_{label}']=''
+    row['best_old_over_best_ext']=''
+    row['complete_pool']=all(times[m] is not None for m in pools['ext'])
+    if not row['complete_pool']:
+        return row
+    row['best_old_over_best_ext']=times[row['best_old']]/times[row['best_ext']]
+    if rounds>=3:
+        for label,pool in pools.items():
+            chosen=[]
+            ratios=defaultdict(list)
+            for fold in range(3):
+                fit=[t for t in range(rounds) if t%3!=fold]
+                held=[t for t in range(rounds) if t%3==fold]
+                pick=min(pool,key=lambda m:_cost(case,m,rounds,fit))
+                chosen.append(pick)
+                cost=_cost(case,pick,rounds,held)
+                for prefix,ref in refs.items():
+                    if times[ref] is not None:
+                        ratios[prefix].append(_cost(case,ref,rounds,held)/cost)
+            row['crossfit_'+label]='+'.join(chosen)
+            for prefix,values in ratios.items():
+                row[f'{prefix}_over_crossfit_{label}']=geometric_mean(values)
+    return row
+
+
 def selection(data,meta,rounds,tables,keys):
     """One row per planned evaluation group: actual routes, frozen-table replay,
     the post-hoc best of both pools and the three-fold check."""
@@ -164,8 +207,6 @@ def selection(data,meta,rounds,tables,keys):
     for key in keys:
         name,k,n=key
         case=data[key]
-        old=[m for m in design.V4 if _cost(case,m,rounds) is not None]
-        ext=[m for m in design.candidates(k) if _cost(case,m,rounds) is not None]
         row=dict(matrix=name,phase=meta[name]['phase'],k=k,N=n,rows=int(meta[name]['rows']),
                  nnz=int(meta[name]['nnz']),kind4=meta[name].get('kind4',''),scan_ms=meta[name].get('scan_ms',''))
         for m in SCHEDULES:
@@ -182,34 +223,7 @@ def selection(data,meta,rounds,tables,keys):
         row['simple_v5_replay']=trace.get('final','')
         row['scan_needed']=_scan_needed(tables[V5],k,n)
         row['initial_scan_needed']=_scan_needed(tables['v5_initial'],k,n)
-        common=bool(old) and len(ext)==len(design.candidates(k))
-        row['best_old']=min(old,key=lambda m:_cost(case,m,rounds)) if old else ''
-        row['best_ext']=min(ext,key=lambda m:_cost(case,m,rounds)) if ext else ''
-        lib=_cost(case,LIB,rounds)
-        best=_cost(case,row['best_ext'],rounds)
-        best_old=_cost(case,row['best_old'],rounds)
-        v5=_cost(case,V5,rounds)
-        row['lib_ms']=lib if lib is not None else ''
-        row['lib_over_best_old']=lib/best_old if lib and best_old else ''
-        row['lib_over_best_ext']=lib/best if lib and best else ''
-        row['v5_over_best_ext']=v5/best if v5 and best else ''
-        row['best_old_over_best_ext']=best_old/best if best_old and best and common else ''
-        for field in ('crossfit_old','crossfit_ext','lib_over_crossfit_old','lib_over_crossfit_ext'):
-            row[field]=''
-        if common and rounds>=3 and lib:
-            chosen=dict(old=[],ext=[])
-            ratio=dict(old=[],ext=[])
-            for fold in range(3):
-                fit=[t for t in range(rounds) if t%3!=fold]
-                held=[t for t in range(rounds) if t%3==fold]
-                for label,pool in (('old',old),('ext',ext)):
-                    pick=min(pool,key=lambda m:_cost(case,m,rounds,fit))
-                    chosen[label].append(pick)
-                    ratio[label].append(lib if False else _cost(case,LIB,rounds,held)/_cost(case,pick,rounds,held))
-            row['crossfit_old']='+'.join(chosen['old'])
-            row['crossfit_ext']='+'.join(chosen['ext'])
-            row['lib_over_crossfit_old']=geometric_mean(ratio['old'])
-            row['lib_over_crossfit_ext']=geometric_mean(ratio['ext'])
+        row.update(_oracle(case,k,rounds))
         rows.append(row)
     return rows
 
@@ -221,17 +235,22 @@ def _space(rows):
                          ('wide',[r for r in rows if r['k'] in design.WIDTHS['wide']]),
                          ('base_multi',[r for r in rows if 1<r['k']<64])):
         for field,label in (('best','同一样本逐组最快'),('crossfit','试验编号模 3 三折留出')):
-            a,b=(f'lib_over_{field}_ext',f'lib_over_{field}_old')
-            values=[(r['matrix'],r[a]/r[b]) for r in subset if r[a]!='' and r[b]!='']
-            v5=[(r['matrix'],r['v5_over_best_ext']) for r in subset if r['v5_over_best_ext']!='']
-            if not values:
+            refs=('lib','width','v5')
+            fields=[f'{ref}_over_{field}_{pool}' for ref in refs for pool in ('old','ext')]
+            common=[r for r in subset if r['complete_pool'] and all(r[f]!='' for f in fields)]
+            if not common:
                 continue
+            values=[(r['matrix'],r[f'lib_over_{field}_ext']/r[f'lib_over_{field}_old']) for r in common]
             gm,lo,hi=_estimate(values)
-            g2,lo2,hi2=_estimate(v5)
-            out.append(dict(scope=scope,check=label,common_groups=len(values),
-                            extended_over_old=gm,ci_low=lo,ci_high=hi,
-                            improved_5pct=sum(v>1.05 for _,v in values),worse_5pct=sum(v<1/1.05 for _,v in values),
-                            v5_over_best_ext=g2,v5_ci_low=lo2,v5_ci_high=hi2))
+            result=dict(scope=scope,check=label,protocol=field,eligible=len(subset),common_groups=len(common),
+                        extended_over_old=gm,ci_low=lo,ci_high=hi,
+                        improved_5pct=sum(v>1.05 for _,v in values),worse_5pct=sum(v<1/1.05 for _,v in values))
+            for ref in refs:
+                speed,low,high=_estimate([(r['matrix'],r[f'{ref}_over_{field}_ext']) for r in common])
+                result[ref+'_over_selected_ext']=speed
+                result[ref+'_ci_low']=low
+                result[ref+'_ci_high']=high
+            out.append(result)
     return out
 
 
@@ -263,6 +282,9 @@ def _transfer(folder):
     path=folder/'transfer_diagnostics.csv'
     if not path.exists():
         return []
+    spec=json.loads((folder/'transfer_run.json').read_text())
+    count=max(spec['counts'])
+    rounds=spec['rounds']
     groups=defaultdict(list)
     for r in read(path):
         if not r['reason']:
@@ -270,15 +292,17 @@ def _transfer(folder):
     out=[]
     for m,k,kernel in sorted({key[:3] for key in groups}):
         one={u:groups.get((m,k,kernel,u,1),[]) for u in ('direct','packed')}
-        many={u:groups.get((m,k,kernel,u,max(n for *_,n in groups)),[]) for u in ('direct','packed')}
-        if not all(one.values()) or not all(many.values()):
+        many={u:groups.get((m,k,kernel,u,count),[]) for u in ('direct','packed')}
+        if any(len(g)!=rounds or {int(r['trial']) for r in g}!=set(range(rounds))
+               for g in (*one.values(),*many.values())):
             continue
         med=lambda rs,f:median(float(r[f]) for r in rs)
-        count=max(n for *_,n in groups)
+        observed={n:med(g['packed'],'total_ms')/med(g['direct'],'total_ms')
+                  for n,g in ((1,one),(count,many))}
         pd,pp=med(one['direct'],'prepare_ms'),med(one['packed'],'prepare_ms')
         cd,cp=med(many['direct'],'call_ms'),med(many['packed'],'call_ms')
         if cd>cp and pp>pd:
-            kind,critical='direct_first_use_only',(pp-pd)/(cd-cp)
+            kind,critical='direct_below_crossover',(pp-pd)/(cd-cp)
         elif pp>=pd and cp>=cd:
             kind,critical='direct_dominates',''
         elif pd>=pp and cd>=cp:
@@ -289,8 +313,10 @@ def _transfer(folder):
                         packed=one['packed'][0]['method'],max_reuse=count,
                         direct_prepare_ms=pd,packed_prepare_ms=pp,prepare_ratio=pp/pd,
                         direct_call_ms=cd,packed_call_ms=cp,call_ratio=cp/cd,
-                        critical_reuse=critical,relation=kind,
-                        direct_faster_at='+'.join(str(n) for n in sorted({int(x['N']) for x in one['direct']+many['direct']})
+                        critical_reuse=critical,model_relation=kind,
+                        first_total_ratio=observed[1],last_total_ratio=observed[count],
+                        direct_faster_at='+'.join(str(n) for n,v in observed.items() if v>1) or 'none',
+                        model_direct_faster_at='+'.join(str(n) for n in sorted({int(x['N']) for x in one['direct']+many['direct']})
                                                  if pp+n*cp>pd+n*cd) or 'none',
                         direct_static_prepare_ms=med(one['direct'],'equal_prepare_ms'),
                         packed_query_prepare_ms=med(one['packed'],'equal_prepare_ms'),
@@ -302,6 +328,17 @@ def _transfer(folder):
                         direct_replay_ms=med(one['direct'],'replay_ms'),packed_replay_ms=med(one['packed'],'replay_ms'),
                         direct_resident_ms=med(many['direct'],'resident_ms'),packed_resident_ms=med(many['packed'],'resident_ms')))
     return out
+
+
+def _solve_index(rows):
+    """Do not infer measurement source from the trial count, even on smoke runs."""
+    index={}
+    for row in rows:
+        key=tuple(row[f] for f in ('source','trials','scope','baseline','candidate','metric'))
+        if key in index:
+            raise ValueError(f'duplicate solver summary: {key}')
+        index[key]=row
+    return index
 
 
 def _solve(folder):
@@ -322,16 +359,21 @@ def _solve(folder):
     pairs=[(a,b) for a,b in pairs if a.startswith('cusparse') or b.startswith('cusparse')]
     pairs+=[(b+':'+m,b+':guarded') for b in ('cusparse',A4,W5,V5) for m in ('svd','hybrid')]
     pairs+=[('cusparse:svd',b+':guarded') for b in (A4,W5,V5)]
+    pairs+=[(b+':guarded',V5+':guarded') for b in (A4,W5)]
     results=[]
     for scope,keys in scopes.items():
         for base,cand in pairs:
-            for field in ('total_ms','av_ms','plan_av_ms'):
-                results.append(pair(raw,keys,scope,base,cand,field,info['rounds']))
-            for field in ('ls_ms','verify_ms','prepare_ms','av_ms','pc_ms','update_ms'):
-                results.append(pair(diag,keys,scope,base,cand,field,info['diagnostic_rounds']))
+            for source,data,n,metrics in (
+                    ('raw',raw,info['rounds'],('total_ms','av_ms','plan_av_ms')),
+                    ('diagnostics',diag,info['diagnostic_rounds'],
+                     ('ls_ms','verify_ms','prepare_ms','av_ms','pc_ms','update_ms'))):
+                for field in metrics:
+                    results.append(dict(pair(data,keys,scope,base,cand,field,n),source=source,trials=n))
+    _solve_index(results)
     rows=[(name,s,m,r) for (name,s),case in raw.items() for m,g in case.items() for r in g.values()]
     formal=[x for x in rows if x[1]>1]
-    notes=[f"多右端项正式求解计划 {len(scopes['multi'])*len(methods)*info['rounds']} 次，记录 {len(formal)} 次，"
+    notes=[f"正式求解共 {len(rows)} 次，其中 {sum(r['valid'] for *_,r in rows)} 次收敛。"
+           f"多右端项正式求解计划 {len(scopes['multi'])*len(methods)*info['rounds']} 次，记录 {len(formal)} 次，"
            f"{sum(r['valid'] for *_,r in formal)} 次收敛。"]
     if formal:
         notes.append(f"最大逐列真残差 {max(float(r['residual']) for *_,r in formal):.3g}，"
@@ -381,7 +423,8 @@ def _formats(folder):
 def _format(row,interval=False):
     if not row or not row['matched']:
         return '—'
-    value=f"{row['speedup']:.3f}×"
+    digits=4 if abs(row['speedup']-1)<.001 else 3
+    value=f"{row['speedup']:.{digits}f}×"
     if interval and row['ci_low']!='':
         value+=f" [{row['ci_low']:.3f}, {row['ci_high']:.3f}]"
     return value
@@ -398,6 +441,81 @@ def _ci(gm,lo,hi):
     return f"{gm:.3f}×"+(f" [{lo:.3f}, {hi:.3f}]" if lo!='' else '')
 
 
+def _upload_rows(data,meta,rounds,keys):
+    """Only supported widths enter the denominator. Keep the paired total wall clocks."""
+    rows=[]
+    for packed,direct in UPLOADS:
+        available=[key for key in keys if key[1]>1 and
+                   (direct!='direct_wide' or key[1] in design.WIDTHS['wide'])]
+        for size,large in [('all',None),('large',True),('small',False)]:
+            part=[key for key in available if large is None or (int(meta[key[0]]['rows'])>=LARGE_ROWS)==large]
+            for n in (None,1,32):
+                group=[key for key in part if n is None or key[2]==n]
+                scope='upload_'+size+('' if n is None else f'_N{n}')
+                if group:
+                    rows.append(pair(data,group,scope,packed,direct,'total_ms',rounds))
+                    if n is None:
+                        rows.append(pair(data,group,scope,packed,direct,'prepare_ms',rounds))
+    return rows
+
+
+def _upload_text(ops,transfer):
+    text=['大矩阵至少 196,608 行。打包耗时 ÷ 直传耗时，大于 1 表示直传更快。'
+          '匹配数只统计双方有完整计时的组合，胜场另列。','',
+          '| 直传方法 | 范围 | 准备比 | 总时间比 | 匹配 / 应测 | 直传胜场 | N=1 总时间比（胜/匹配） | N=32 总时间比（胜/匹配） |',
+          '|---|---|---:|---:|---:|---:|---:|---:|']
+    def cell(r):
+        return f"{_format(r)}（{r['wins']}/{r['matched']}）" if r and r['matched'] else '—'
+    for packed,direct in UPLOADS:
+        for label,size in [('全部','all'),('大矩阵','large'),('中小矩阵','small')]:
+            scope='upload_'+size
+            r=ops.get((scope,packed,direct,'total_ms'))
+            if not r:
+                continue
+            prep=ops[scope,packed,direct,'prepare_ms']
+            first,last=(ops.get((scope+suffix,packed,direct,'total_ms')) for suffix in ('_N1','_N32'))
+            text.append(f"| {direct} | {label} | {_format(prep)} | {_format(r)} | {_cover(r)} | "
+                        f"{r['wins']} | {cell(first)} | {cell(last)} |")
+    ends=[r for r in transfer if r['max_reuse']==32]
+    if ends:
+        first=sum(r['first_total_ratio']>1 for r in ends)
+        last=sum(r['last_total_ratio']>1 for r in ends)
+        lost=sum(r['first_total_ratio']>1 and r['last_total_ratio']<1 for r in ends)
+        text+=['',f'独立上传诊断按每组实测总时间中位数比较。直传在 N=1 胜 {first}/{len(ends)}，'
+               f'N=32 胜 {last}/{len(ends)}，首用胜而 32 次负 {lost} 组。'
+               '模型交点仅由准备与单次调用估算，不参与胜负统计。']
+    return text
+
+
+def _space_text(space):
+    text=['| 候选空间检查 | 共同 / 应测 | 旧池 ÷ 扩展池 | 默认库 ÷ 扩展池 | 仅列宽 ÷ 扩展池 | 冻结 V5 ÷ 扩展池 |',
+          '|---|---:|---:|---:|---:|---:|']
+    for r in space:
+        ratios=' | '.join(_ci(r[x+'_over_selected_ext'],r[x+'_ci_low'],r[x+'_ci_high'])
+                          for x in ('lib','width','v5'))
+        text.append(f"| {r['scope']}，{r['check']} | {r['common_groups']}/{r['eligible']} | "
+                    f"{_ci(r['extended_over_old'],r['ci_low'],r['ci_high'])} | {ratios} |")
+    text+=['','三折按试验编号模 3 留出，用其余轮次选核，分子与分母均在同一留出折上取中位时间。'
+            '这些是同一输入的事后诊断，不含在线探索成本。']
+    return text
+
+
+def _schedule_text(ops):
+    text=['| 方法 | 仅列宽耗时 ÷ 方法耗时 | 方法耗时 ÷ 冻结 V5 耗时 |',
+          '|---|---:|---:|']
+    for model in (V5,*NEW_SCHEDULES):
+        score=_format(ops.get(('multi',W5,model,'total_ms')),True)
+        relative=_format(ops.get(('multi',model,V5,'total_ms')),True)
+        text.append(f"| {model} | {score} | {relative} |")
+    text+=['','左侧比值大于 1 表示该方法快于仅列宽，右侧比值大于 1 表示冻结 V5 快于该方法。'
+           '以下消融以原规则 v5_initial 为对照。去除直传时也去除了排序路径，'
+           '无法从该对照单独归因于某个核或冻结模型的特征。','',
+           '| 原规则消融 | 初版耗时 ÷ 消融耗时 |','|---|---:|']
+    for ab in ABLATIONS:
+        text.append(f"| {ab} | {_format(ops.get(('multi','v5_initial',ab,'total_ms')),True)} |")
+    return text
+
+
 def summarize(folder,smoke=False):
     """Generate the CSV evidence and the Chinese summary of one R5 campaign."""
     folder=Path(folder)
@@ -410,8 +528,9 @@ def summarize(folder,smoke=False):
     sel=selection(data,meta,rounds,tables,keys)
     fixed={m for case in data.values() for m in case}
     primary=[(W5,V5),(B5,V5),(A4,V5),('simple_v5',V5),(LIB,V5),(LIB,W5),('width_v4',A4),(LIB,A4)]
-    for ab in (*NEW_SCHEDULES,'v5_no_transfer','v5_no_wide','v5_custom','v5_oldprior'):
+    for ab in (*NEW_SCHEDULES,*ABLATIONS):
         primary+=[(ab,V5),(W5,ab)]
+    primary+=[('v5_initial',ab) for ab in ABLATIONS]
     pairs=primary+[(LIB,m) for m in FIXED_SELF]+[('packed_cusparse',m) for m in FIXED_SELF]+list(SAME_KERNEL)
     pairs+=[(m,V5) for m in ('balance','compact','direct_tile','direct_compact','csr4','tile')]
     ops=[]
@@ -420,6 +539,7 @@ def summarize(folder,smoke=False):
             if base in fixed and cand in fixed and base!=cand:
                 for field in ('total_ms','prepare_ms','call_ms'):
                     ops.append(pair(data,tags,scope,base,cand,field,rounds))
+    ops.extend(_upload_rows(data,meta,rounds,plan['multi']))
     dev=_events(folder,plan)
     solve,solvenote,failures,timing=_solve(folder)
     transfer=_transfer(folder)
@@ -435,7 +555,8 @@ def summarize(folder,smoke=False):
 
 def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts,routes,solvenote,failures,timing,smoke):
     op={(r['scope'],r['baseline'],r['candidate'],r['metric']):r for r in ops}
-    sv={(r['scope'],r['baseline'],r['candidate'],r['metric']):r for r in solve}
+    sv=_solve_index(solve)
+    solve_rounds=json.loads((folder/'solve_run.json').read_text())['rounds']
     device=json.loads((folder/'test_base_run.json').read_text())['device']['device']
     formal=not smoke
     multi=[r for r in sel if r['k']>1]
@@ -473,8 +594,7 @@ def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts
           '| 固定核 | 全部多列 | 原测试集 | 留出集 | 基本列宽 | 宽列 64、128 | 单列 | 对上传对齐库 | 达 1.5× / 2×（多列） |',
           '|---|---:|---:|---:|---:|---:|---:|---:|---:|']
     seen={(r['baseline'],r['candidate']) for r in ops}
-    for m in ('csr4','direct_tile','direct_compact','tile','compact','balance','stripe','split','ge_crc',
-              'direct_wide','packed_wide','union4','direct_vec','union2','sorted_tile','sorted_compact','sorted_wide'):
+    for m in FIXED_SELF:
         if (LIB,m) not in seen:
             continue
         cells=[_format(get(LIB,m,s),s=='multi') for s in ('multi','old','hold5','base_multi','wide','single')]
@@ -491,7 +611,7 @@ def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts
         cells=[_format(get(b,V5,s)) for s in ('old','hold5','base_multi','wide','single')]
         text.append(f"| {label} | {_format(r,True)} | "+' | '.join(cells)+f" | {verdict(r,target) if target else ''} |")
     r=get(W5,V5)
-    if r:
+    if r and r['matched']:
         text+=['',f"多列匹配 {r['matched']} 组：胜 {r['wins']}，超过 1.05× {r['wins_5pct']}，低于 1/1.05 {r['losses_5pct']}，"
                f"达到 1.5× {r['reach_1_5']}，达到 2× {r['reach_2']}；同轮至少 7/9 次更快 "
                f"{r['majority_7of9'] if r['majority_7of9']!='' else '—'} 组；"
@@ -499,56 +619,40 @@ def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts
     text+=['',f"V5 多列入选路径：{picks(V5)}。",f"width_v5：{picks(W5)}。",f"budget_v5：{picks(B5)}。",
            f"adaptive_v4：{picks(A4)}；simple_v5：{picks('simple_v5')}。"]
     family=routes.get('schedule',{}).get('family','')
-    text+=['',f"adaptive_v5 冻结为 {family or '未记录'}：只在校准数据的嵌套整矩阵留一验证上按置信下界选择，"
+    text+=['',f"adaptive_v5 冻结为 {family or '未记录'}：根据校准数据的嵌套整矩阵留一得分和保守优先规则选择，"
            "正式测试集和留出集未参与。sorted_* 为第一阶段审计后补充的首列序路径，v5_initial 保留原计划规则。",'',
            '| 对照对 V5 | 路径拆分 |','|---|---|']
     for b in (W5,B5,A4,'simple_v5'):
         text.append(f"| {b} | {split(b)} |")
-    text+=['','## 3　消融与候选空间','',
-           '| 消融对完整 V5 | 全部多列 | 原测试集 | 留出集 | 消融自身入选路径 |','|---|---:|---:|---:|---|']
-    for ab in (*NEW_SCHEDULES,'v5_no_transfer','v5_no_wide','v5_custom','v5_oldprior'):
-        text.append(f"| {ab}（{LABELS.get(ab,'原规则消融')}） | {_format(get(ab,V5),True)} | {_format(get(ab,V5,'old'))} | "
-                    f"{_format(get(ab,V5,'hold5'))} | {picks(ab)} |")
+    text+=['','## 3　消融与候选空间','',*_schedule_text(op),'',
+           '| 调度方法 | 多列入选路径 |','|---|---|']
+    for method in (*NEW_SCHEDULES,*ABLATIONS):
+        text.append(f"| {method} | {picks(method)} |")
     nested=routes.get('schedule',{})
     if nested.get('family'):
-        text+=['','| 调度族 | 校准嵌套留一：全部组几何平均 | 多列组 | 对数置信下界 | 冻结参数 |',
+        text+=['','| 调度族 | 校准嵌套留一：全部组几何平均 | 多列组 | 对数均值减一个标准误 | 冻结参数 |',
                '|---|---:|---:|---:|---|']
         for f in sched.FAMILIES:
             e=nested.get(f,{})
             if e.get('all'):
                 text.append(f"| {f}（{LABELS[f]}） | {e['all']['geomean']:.3f}× | {e['multi']['geomean']:.3f}× | "
                             f"{nested['lcb'][f]:+.4f} | {e['parameters']} |")
-        text+=['',f"校准留一结果含特征提取与预测开销估计，属于离线重放，不是在线成绩；嵌套外层留出 {len(nested['nested_parameters'][sched.FAMILIES[0]])} 个单元（同种子配对矩阵同时留出）。"]
+        text+=['',f"校准留一是含特征提取与预测开销估计的离线重放。嵌套外层留出 {len(nested['nested_parameters'][sched.FAMILIES[0]])} 个单元（同种子配对矩阵同时留出）。"]
     lib=sum(r[V5]==('packed_cusparse') for r in multi)
     custom=sum(r['v5_custom']=='packed_cusparse' for r in multi)
-    text+=['',f"允许用库的影响：完整 V5 在 {len(multi)} 个多列组中选库 {lib} 次，v5_custom 为 {custom} 次。"
-           f"同场 V4 对同池列宽 width_v4：{_format(get('width_v4',A4),True)}（第四轮为 1.048×）。V4 按原 20 个校准输入和原 10 条路径从本次两个列宽分块的计时重建。",'',
-           '| 候选空间检查 | 共同组 | 扩展池对旧十条 | 区间 | 改善超 5% | 退化超 5% | V5 对扩展池逐组最快 |',
-           '|---|---:|---:|---:|---:|---:|---:|']
-    for r in space:
-        text.append(f"| {r['scope']}，{r['check']} | {r['common_groups']} | "
-                    f"{_ci(r['extended_over_old'],r['ci_low'],r['ci_high'])} | {r['improved_5pct']} | {r['worse_5pct']} | "
-                    f"{_ci(r['v5_over_best_ext'],r['v5_ci_low'],r['v5_ci_high'])} |")
-    text+=['', '三折按试验编号模 3 留出，六轮选、三轮计分，参考分子固定为默认库。均为事后诊断，不含在线探索成本。','',
-           '## 4　直接上传与首用退化','',
-           '| 同核配对（打包耗时除以直接耗时） | 准备时间 | 首用 N=1 | 复用 32 次 | 匹配 |','|---|---:|---:|---:|---:|']
-    for packed,direct in (('packed_csr4','csr4'),('tile','direct_tile'),('compact','direct_compact'),
-                          ('packed_wide','direct_wide')):
-        r=(get(packed,direct,metric='prepare_ms'),get(packed,direct,'N1'),get(packed,direct,'N32'))
-        if r[0]:
-            text.append(f"| {direct} 对 {packed} | {_format(r[0])} | {_format(r[1])} | {_format(r[2])} | {_cover(r[0])} |")
-    kinds=Counter(r['relation'] for r in transfer)
+    text+=['',f"完整 V5 在 {len(multi)} 个多列组中选库 {lib} 次，原规则消融 v5_custom 为 {custom} 次。"
+           f"同场 V4 对同池列宽 width_v4 为 {_format(get('width_v4',A4),True)}（第四轮为 1.048×）。"
+           "V4 按原 20 个校准输入和原 10 条路径从本次两个列宽分块的计时重建。",'',
+           *_space_text(space),'','## 4　直接上传与首用退化','',*_upload_text(op,transfer)]
     query=[r['query_ms'] for r in transfer if r['query_ms']!='']
     equal=[(r['direct_prepare_ms'],r['direct_static_prepare_ms']) for r in transfer
            if r['direct_static_prepare_ms']!='' and r['direct_static_prepare_ms']==r['direct_static_prepare_ms']]
-    text+=['',f"独立分时诊断 {len(transfer)} 组（正式设计为 11 个输入 × 2 个列宽 × 3 种核，各 3 轮）。按实测准备和调用时间判断："
-           f"直接始终更快 {kinds.get('direct_dominates',0)} 组，打包始终更快 {kinds.get('packed_dominates',0)} 组，"
-           f"仅首用占优 {kinds.get('direct_first_use_only',0)} 组，其他 {kinds.get('crossover',0)} 组。"]
-    if query:
+    if query and equal:
         text.append(f"直接路径的预算查询耗时中位数 {median(query):.3f} ms；同一路径改用静态预算后，"
                     f"准备时间中位数由 {median(x for x,_ in equal):.3f} ms 变为 {median(y for _,y in equal):.3f} ms"
                     f"（{len(equal)} 组）。分段为 CPU 墙钟的分配、主机打包、提交和等待，传输为事件区间，与打包重叠，不能相加。")
     text+=['','## 5　多右端项求解','',solvenote,'',
+           f'下表统一使用 solve_raw.csv 每组 {solve_rounds} 轮正式计时。诊断分时独立汇总。','',
            '| 对照 → 候选 | 范围 | 完整匹配 | AV | 计划加 AV | 完整求解及区间 | 步数变化组 |',
            '|---|---|---:|---:|---:|---:|---:|']
     comparisons=(('cusparse:svd',V5+':guarded'),('cusparse:guarded',V5+':guarded'),('cusparse:svd',A4+':guarded'),
@@ -559,9 +663,9 @@ def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts
         for a,b in comparisons:
             if scope not in ('multi','single') and (a,b) not in (('cusparse:svd',V5+':guarded'),('cusparse:guarded',V5+':guarded')):
                 continue
-            r=sv.get((scope,a,b,'total_ms'))
+            r=sv.get(('raw',solve_rounds,scope,a,b,'total_ms'))
             if r:
-                cells=' | '.join(_format(sv[scope,a,b,m],m=='total_ms') for m in ('av_ms','plan_av_ms','total_ms'))
+                cells=' | '.join(_format(sv['raw',solve_rounds,scope,a,b,m],m=='total_ms') for m in ('av_ms','plan_av_ms','total_ms'))
                 text.append(f"| {a} → {b} | {label} | {_cover(r)} | {cells} | {r['step_changes']} |")
     text+=['',f"未收敛或残差超限的求解记录：{len(failures)} 个（矩阵, 右端数, 方法），"
            "对应组合已退出速度比统计。分时与残差见 round5_solvers.csv、solve_timing.csv 和 solve_diagnostics.csv。"]
@@ -576,7 +680,7 @@ def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts
            '| 输入 | 列宽 | 复用 | V5 路径 | V5 对 width_v5 | V5 对默认库 | 同场 V4 对 width_v5 |',
            '|---|---:|---:|---|---:|---:|---:|']
     watch=[(n,k,n_) for n in ('block256k','poisson1m','fanout8192') for k,n_ in ((16,1),(32,32),(64,32))]
-    watch+=[(n,128,n_) for n in LARGE for n_ in counts]
+    watch+=[(n,128,n_) for n in sorted(meta) if int(meta[n]['rows'])>=LARGE_ROWS for n_ in counts]
     index={(r['matrix'],r['k'],r['N']):r for r in sel}
     for name,k,n in watch:
         r=index.get((name,k,n))
@@ -604,7 +708,7 @@ def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts
             text.append(f"| {r['scope']} | {r['baseline']} → {r['candidate']} | {r['speedup']:.3f}× | {r['losses_5pct']} | {r['worst_case']} |")
         text+=['',f"共 {len(regress)} 个（范围 × 对照）组合的点估计低于 1，全部见 round5_operators.csv。"]
     r=get(W5,V5)
-    if r and r['saved_ms']!='' and r['matched']:
+    if r and r['saved_ms']!='' and r['matched'] and r['saved_ms']>0:
         per=r['saved_ms']/r['matched']
         text+=['',f"校准阶段墙钟 {routes['calibration_wall_seconds']:.0f} s（routes.json）。摊销示例：按多列组平均节省 "
                f"{per:.2f} ms 计，需要约 {max(1,int(routes['calibration_wall_seconds']*1000/max(per,1e-9))):,} 个这样的组"
