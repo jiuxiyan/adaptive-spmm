@@ -1,0 +1,79 @@
+{
+  "backend": "cuda",
+  "device": {
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "compute_capability": "89",
+    "device_id": 0,
+    "gpu_bytes": 8585216000,
+    "cupy": "14.2.0",
+    "driver": 12070,
+    "cuda_runtime": 12090,
+    "cusparse": 12510,
+    "cusparse_lib": "libcusparse.so.12",
+    "ge_crc": "Independent CRC only, GE-SpMM Algorithm 2, arXiv:2007.03179. No CWM.",
+    "cusparse_calls": {
+      "cusparse": "cusparseSpMM DEFAULT",
+      "cusparse2": "cusparseSpMM CSR_ALG2",
+      "spmv": "column loop cusparseSpMV DEFAULT incl. layout"
+    },
+    "dtype": "float32",
+    "layout": "C",
+    "split_max_nnz": 128,
+    "r5": {
+      "wide_segment": 16,
+      "wide_warps": 4,
+      "vec_warps": 4,
+      "union_warps": 4,
+      "wide_widths": [
+        64,
+        128
+      ],
+      "union_record_bytes": 20,
+      "direct": "three cp.asarray uploads, memGetInfo budget",
+      "union": "pinned record buffer, one memcpyAsync, memGetInfo budget"
+    }
+  },
+  "matrices": [
+    "block256k",
+    "tail512k",
+    "poisson1m",
+    "amazon0312",
+    "web-NotreDame",
+    "web-Google-in",
+    "roadNet-PA",
+    "fit5_local512",
+    "fit5_scatter1m",
+    "fit5_pair256",
+    "fit5_extreme768"
+  ],
+  "rounds": 3,
+  "widths": [
+    16,
+    128
+  ],
+  "counts": [
+    1,
+    32
+  ],
+  "kernels": [
+    "csr4",
+    "tile",
+    "compact"
+  ],
+  "uploads": [
+    "direct",
+    "packed"
+  ],
+  "paths": [
+    "csr4",
+    "packed_csr4",
+    "direct_tile",
+    "tile",
+    "direct_compact",
+    "compact"
+  ],
+  "precision": "FP32",
+  "formal": false,
+  "boundary": "alloc_ms/pack_ms/enqueue_ms/wait_ms are CPU wall-clock segments of one replayed prepare and do not overlap. transfer_ms is a CUDA-event interval that overlaps host packing. resident_ms warms 8 calls and takes 3 windows of 16 calls.",
+  "budget": "production: direct paths query memGetInfo, packet paths use a static ceiling. equal_prepare_ms repeats the same plan on the other basis."
+}
