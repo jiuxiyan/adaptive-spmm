@@ -69,7 +69,9 @@ def systems(smoke):
 
 def plans(folder):
     """V4 and V5 tables rebuilt from this run's calibration rectangles only."""
-    return d5.tables(folder)
+    # Re-executing or verifying R5 must reproduce its original frozen rules.
+    # Use dispatch_v5.baseline_models for the matched comparisons in R6.
+    return d5.tables(folder,archived=True)
 
 
 def kernel_info(backend):

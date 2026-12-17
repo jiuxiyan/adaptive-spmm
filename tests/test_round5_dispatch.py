@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -109,6 +110,13 @@ class Table(unittest.TestCase):
             for n in rows:
                 self.records[k][n]['row']=rows[n]
         self.pool=lambda k:candidates(k,'adaptive_v5')
+
+    def test_sixteen_interpolates_only_if_missing(self):
+        times={'tile':{8:[(1.,1.)],32:[(1.,1.)]}}
+        self.assertEqual(d5._total(times,'tile',16),17.)
+        self.assertEqual(d5._total(times,'tile',16,archived=True),21.)
+        times['tile'][16]=[(4.,2.),(5.,2.),(6.,2.)]
+        self.assertEqual(d5._total(times,'tile',16),37.)
 
     def test_totals_and_normalization(self):
         t=d5.Table(self.records,self.pool)
@@ -237,6 +245,46 @@ class Simple(unittest.TestCase):
 
 
 class Views(unittest.TestCase):
+    def test_r6_baselines_keep_original_pool_and_filter_measured_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            prefix='cal_base_'
+            def table(name,header,rows):
+                with (root/(prefix+name+'.csv')).open('w',newline='') as out:
+                    writer=csv.writer(out)
+                    writer.writerow(header.split())
+                    writer.writerows(rows)
+            paths=(*candidates(16),'extra_r6')
+            table('matrices','matrix sha256',[('cal_tiny','x')])
+            table('events','matrix k method device_ms',[('cal_tiny',16,m,1.) for m in paths])
+            (root/(prefix+'skipped.json')).write_text('[]')
+            spec=dict(rounds=2,widths=[16],counts=[1,8,16,32])
+            (root/(prefix+'run.json')).write_text(json.dumps(spec))
+            raw=[('cal_tiny',16,n,t,m,m,1.,2.,1.+2.*n)
+                 for m in paths for n in spec['counts'] for t in range(2)]
+            header='matrix k N trial method chosen prepare_ms call_ms total_ms'
+            table('raw',header,raw)
+            def load(counts):
+                with patch.object(d5,'_inventory',return_value={'cal_tiny'}), \
+                        patch.object(d5,'_reference_hashes',return_value={'cal_tiny':'x'}):
+                    return d5.calibration(root,('cal',),{'base':(16,)},baseline_counts=counts)[16]['cal_tiny']
+            for nset in ((1,8,32),(1,8,16,32)):
+                rec=load(nset)
+                self.assertEqual(set(rec['times']),set(paths[:-1]))
+                self.assertEqual(set(rec['events']),set(paths[:-1]))
+                self.assertEqual(set(rec['times']['tile']),set(nset))
+            # A duplicate cannot make up for a missing trial.
+            table('raw',header,raw[:5]+[raw[4]]+raw[6:])
+            with self.assertRaisesRegex(ValueError,'duplicate'):
+                load(d5.HORIZONS)
+            table('raw',header,raw[:5]+raw[6:])
+            with self.assertRaisesRegex(ValueError,'incomplete V5 baseline'):
+                load(d5.HORIZONS)
+            self.assertEqual(load((1,8,32))['counts'],(1,8,32))
+            table('matrices','matrix sha256',[('cal_tiny','bad')])
+            with self.assertRaisesRegex(ValueError,'original calibration'):
+                load((1,8,32))
+
     def test_calibration_reader_and_v4_view(self):
         methods=('csr4','tile','balance','compact','packed_cusparse','direct_tile','union4')
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,9 +306,9 @@ class Views(unittest.TestCase):
                                       'total_ms','rel','component'),raw)
             lines('cal_base_events.csv',('matrix','k','method','device_ms','windows_ms'),ev)
             lines('cal_base_matrices.csv',FIELDS,meta)
-            json.dump(dict(rounds=2,widths=[16],counts=[1,8,32]),(folder/'cal_base_run.json').open('w'))
-            json.dump([dict(matrix='cal_tiny',k=16,method='direct_tile',reason='x')],
-                      (folder/'cal_base_skipped.json').open('w'))
+            (folder/'cal_base_run.json').write_text(json.dumps(dict(rounds=2,widths=[16],counts=[1,8,32])))
+            (folder/'cal_base_skipped.json').write_text(json.dumps([
+                dict(matrix='cal_tiny',k=16,method='direct_tile',reason='x')]))
             records=d5.calibration(folder,phases=('cal',),blocks={'base':(16,)})
             self.assertEqual(set(records[16]['cal_tiny']['times']),set(methods))
             self.assertEqual(records[16]['cal_tiny']['missing'][('cal_tiny',16,'direct_tile')],'x')

@@ -30,7 +30,7 @@ import numpy as np
 
 from . import dispatch_v5 as d5
 from .dispatch_v3 import HORIZONS, horizon
-from .round5_design import WIDTHS, candidates
+from .round5_design import REUSE as ARCHIVED_COUNTS, WIDTHS, candidates
 
 FAMILIES=('v5_conservative','v5_knn','v5_trees')
 KAPPAS=(.5,1.,1.5,2.)
@@ -42,7 +42,7 @@ TREES=32
 SEED=2012
 FLOOR=.03
 PREDICT_MS={'v5_conservative':.003,'v5_knn':.03,'v5_trees':.04}
-COUNTS=(1,8,32)
+COUNTS=HORIZONS  # 1, 8, 16 and 32, including the Jacobi reuse hint
 FEATURES=('log_rows','log_cols','log_nnz','log_mean','cv','log_longest','excess','empty','long_nnz',
           'log_span','narrow','pair','overlap')
 CHEAP=9             # the first nine features read the row pointers only
@@ -86,19 +86,33 @@ def feat_ms(row,cheap=False):
     return float(row['ptr_ms']) if cheap else float(row['scan_ms'])+float(row['ptr_ms'])
 
 
-def classes(X,rows):
-    """Coarse cells of the conservative family: scale by the row count, shape
-    by the longest row, its CV and the mean row length."""
-    longest,cv,mean=np.exp(X[:,5]),X[:,4],np.exp(X[:,3])
-    shape=np.where((longest>=256)&(cv>=1.5),0,np.where(longest>=256,1,np.where(mean>=28,2,3)))
-    return 2*(np.asarray(rows)>=d5.LARGE_ROWS).astype(int)+shape
+# Use the same logarithms as vector() and from_row().  Reconstructing an
+# integer via exp(log(n)) can put a boundary value (e.g. 256) in the wrong bin.
+_LOG_LARGE, _LOG_LONG, _LOG_DENSE = map(log, (d5.LARGE_ROWS, 256, 28))
 
 
-def cell_of(x):
-    """The same cell for one feature vector, without array arithmetic."""
-    longest,cv,mean=exp(x[5]),x[4],exp(x[3])
-    shape=0 if longest>=256 and cv>=1.5 else 1 if longest>=256 else 2 if mean>=28 else 3
-    return 2*int(exp(x[0])>=d5.LARGE_ROWS)+shape
+def classes(X,rows,*,archived=False):
+    """Two size ranges, each containing tail, long, dense and regular rows."""
+    if archived:
+        # R5 used exp() thresholds and overlapping class IDs. Reproduce the
+        # frozen calibration exactly, including the empty slots 6 and 7.
+        long=np.exp(X[:,5])>=256
+        dense=np.exp(X[:,3])>=28
+    else:
+        long=X[:,5]>=_LOG_LONG
+        dense=X[:,3]>=_LOG_DENSE
+    shape=np.where(long & (X[:,4]>=1.5),0,np.where(long,1,np.where(dense,2,3)))
+    return (2 if archived else 4)*(np.asarray(rows)>=d5.LARGE_ROWS).astype(int)+shape
+
+
+def cell_of(x,*,archived=False):
+    """Scalar version for runtime and replay. Match the fitted class layout."""
+    if archived:
+        long,dense,large=exp(x[5])>=256,exp(x[3])>=28,exp(x[0])>=d5.LARGE_ROWS
+    else:
+        long,dense,large=x[5]>=_LOG_LONG,x[3]>=_LOG_DENSE,x[0]>=_LOG_LARGE
+    shape=0 if long and x[4]>=1.5 else 1 if long else 2 if dense else 3
+    return (2 if archived else 4)*int(large)+shape
 
 
 class Fold:
@@ -112,14 +126,14 @@ class Fold:
     """
     _cache={}
 
-    def __new__(cls,records,names):
+    def __new__(cls,records,names,*,archived=False):
         # The cache keeps the records alive, so an address is never reused for other data.
-        key=(id(records),tuple(sorted(names)))
+        key=(id(records),tuple(names),archived)
         if key not in cls._cache:
             cls._cache[key]=(records,super().__new__(cls))
         return cls._cache[key][1]
 
-    def __init__(self,records,names):
+    def __init__(self,records,names,*,archived=False):
         if hasattr(self,'names'):
             return
         self.names=list(names)
@@ -132,7 +146,7 @@ class Fold:
             if not all(n in recs for n in names):
                 raise ValueError('missing calibration record')
             valid=[m for m in candidates(k) if not d5.Table._missing(k,{n:recs[n] for n in names},m)]
-            T=np.array([[[d5._total(recs[n]['times'],m,h) for h in HORIZONS] for m in valid] for n in names])
+            T=np.array([[[d5._total(recs[n]['times'],m,h,archived=archived) for h in HORIZONS] for m in valid] for n in names])
             rel=np.log(T/np.exp(np.log(T).mean(axis=1,keepdims=True)))
             b=int(np.argmin(rel.mean(axis=(0,2))))
             self.valid[k]=valid;self.width[k]=valid[b];self.T[k]=T
@@ -150,8 +164,9 @@ class Fold:
 
 class Cells:
     """Class means shrunk towards the pool, per width; pointer features only."""
-    def __init__(self,X,rows,Y,LT,LF,lam):
-        cls=classes(X,rows);self.stats={}
+    def __init__(self,X,rows,Y,LT,LF,lam,*,archived=False):
+        self.archived=archived
+        cls=classes(X,rows,archived=archived);self.stats={}
         for k in Y:
             y,lt=Y[k],LT[k]
             yg,vg,ltg,lfg=y.mean(0),y.var(0),lt.mean(0),LF.mean()
@@ -165,7 +180,7 @@ class Cells:
                     lf=w*(LF[idx].mean() if s else 0.)+(1-w)*lfg,samples=s)
 
     def __call__(self,x,k):
-        cell=self.stats[k][cell_of(x)]
+        cell=self.stats[k][cell_of(x,archived=self.archived)]
         return cell['yhat'],cell['sigma'],cell['lt'],cell['lf']
 
 
@@ -259,7 +274,8 @@ class Model:
     """One frozen selector: a fitted predictor of one family, the decision
     parameters kappa (uncertainty weight) and tau (switch margin), and the set
     of (scale class, width, horizon) cells in which features are read at all."""
-    def __init__(self,records,names,family,kappa,tau,gate=None,**predictor):
+    def __init__(self,records,names,family,kappa,tau,gate=None,*,archived=False,**predictor):
+        self.archived=archived
         if family not in FAMILIES:
             raise ValueError('unknown schedule family')
         if set(predictor)!={k for k in GRID[family][0]}:
@@ -268,7 +284,7 @@ class Model:
         self.kappa=float(kappa);self.tau=float(tau)
         self.predictor={k:v for k,v in predictor.items()}
         self.gate=None if gate is None else frozenset((int(s),int(k),int(h)) for s,k,h in gate)
-        fold=Fold(records,names)
+        fold=Fold(records,names,archived=archived)
         self.fold=fold;self.names=list(fold.names)
         k0=sorted(records)[0]
         rows=[records[k0][n]['row'] for n in self.names]
@@ -280,7 +296,7 @@ class Model:
         self.model={}
         if family=='v5_conservative':
             self.model['all']=Cells(X,np.array([int(r['rows']) for r in rows]),fold.Y,fold.LT,LF,
-                                    self.predictor['lam'])
+                                    self.predictor['lam'],archived=archived)
             return
         for block,available in WIDTHS.items():
             widths=tuple(k for k in available if k in fold.width)
@@ -365,7 +381,7 @@ class Model:
         if self.family=='v5_conservative':
             # The decision depends on the cell and the free scale class only;
             # cache it as a plain lookup.
-            key=(cell_of(x),s,k,h)
+            key=(cell_of(x,archived=self.archived),s,k,h)
             hit=self.decision.get(key)
             if hit is None:
                 hit=(self.rule(k,h,self._predict(x,k),self.kappa,self.tau,coarse,trace),dict(trace))
@@ -445,7 +461,7 @@ def _tie(key):
     return (-tau,-kappa,-smooth)
 
 
-def search(records,names,family):
+def search(records,names,family,*,archived=False):
     """Leave-one-unit-out choice of predictor, decision parameters and gate
     inside one training set. The objective is the realized log gain over the
     fold's width_v5 path, feature and prediction overhead included, as a lower
@@ -453,15 +469,16 @@ def search(records,names,family):
     features only where the refined decisions beat the free class default on
     the held-out units of this replay."""
     k0=sorted(records)[0]
-    whole=Fold(records,names)
+    counts=ARCHIVED_COUNTS if archived else COUNTS
+    whole=Fold(records,names,archived=archived)
     groups=list(d5.units(sorted(names)))
     scales={n:whole.scale[n] for n in names}
     detail=defaultdict(dict);free={}
     for group in groups:
         train=[n for n in names if n not in group]
-        fold=Fold(records,train)
+        fold=Fold(records,train,archived=archived)
         for predictor in GRID[family]:
-            model=Model(records,train,family,0.,0.,**predictor)
+            model=Model(records,train,family,0.,0.,archived=archived,**predictor)
             for n in group:
                 row=records[k0][n]['row'];x=from_row(row,model.cheap)
                 for k in sorted(records):
@@ -469,7 +486,7 @@ def search(records,names,family):
                         continue
                     times=records[k][n]['times'];default=fold.default(scales[n],k)
                     prediction=model._predict(x,k)
-                    for h in COUNTS:
+                    for h in counts:
                         free[(n,k,h)]=log(d5._total(times,fold.width[k],h)/d5._total(times,default,h))
                         for kappa in KAPPAS:
                             for tau in TAUS:
@@ -484,7 +501,7 @@ def search(records,names,family):
             members=[n for n in names if scales[n]==s]
             if members:
                 for k in sorted(records):
-                    for h in COUNTS:
+                    for h in counts:
                         cells=[(n,k,h) for n in members if (n,k,h) in values]
                         worth=bool(cells) and np.mean([values[c]-free[c] for c in cells])>0
                         # The conservative family also reads the pointers when
@@ -502,7 +519,7 @@ def search(records,names,family):
         unit=[]
         for group in groups:
             unit.append(np.mean([values[(n,k,h)] if (scales[n],k,h) in gate else free[(n,k,h)]
-                                 for n in group for k in sorted(records) if n in records[k] for h in COUNTS]))
+                                 for n in group for k in sorted(records) if n in records[k] for h in counts]))
         table[key]=_lcb(unit);gates[key]=gate
     order=sorted(table,key=lambda key:(-round(table[key],10),_tie(key)))
     best=order[0]
@@ -510,7 +527,7 @@ def search(records,names,family):
                 objective=[dict(key[0],kappa=key[1],tau=key[2],lcb=table[key]) for key in order])
 
 
-def nested(records,control=False):
+def nested(records,control=False,*,archived=False):
     """Outer leave-one-unit-out. Parameters, gates, class defaults, standardization,
     neighbourhoods and the width_v5 baseline of every decision come from the
     training fold only. Returns one row per held-out (matrix, width, horizon)
@@ -522,19 +539,20 @@ def nested(records,control=False):
     """
     k0=sorted(records)[0]
     names=sorted(records[k0])
+    counts=ARCHIVED_COUNTS if archived else COUNTS
     rows=[];chosen={}
     for group in d5.units(names):
         train=[n for n in names if n not in group]
-        fold=Fold(records,train)
+        fold=Fold(records,train,archived=archived)
         models={}
         for f in FAMILIES:
-            found=search(records,train,f)
-            models[f]=Model(records,train,f,**found['best'],gate=found['gate'])
+            found=search(records,train,f,archived=archived)
+            models[f]=Model(records,train,f,**found['best'],gate=found['gate'],archived=archived)
             chosen.setdefault(f,[]).append(dict(unit='+'.join(group),**found['best'],gate=[list(t) for t in sorted(found['gate'])]))
         if control:
             sub={k:{n:r for n,r in recs.items() if n in train} for k,recs in records.items()}
-            (lam,margin),_=d5.select_parameters(sub,lambda k:candidates(k))
-            initial=d5.Table(sub,lambda k:candidates(k),lam,margin)
+            (lam,margin),_=d5.select_parameters(sub,lambda k:candidates(k),archived=archived)
+            initial=d5.Table(sub,lambda k:candidates(k),lam,margin,archived=archived)
         simple=d5.Simple()
         for n in group:
             row=records[k0][n]['row']
@@ -542,7 +560,7 @@ def nested(records,control=False):
                 if n not in records[k]:
                     continue
                 times=records[k][n]['times']
-                for h in COUNTS:
+                for h in counts:
                     def add(schedule,choice,overhead):
                         tw=d5._total(times,fold.width[k],h)
                         rows.append(dict(unit='+'.join(group),matrix=n,k=k,N=h,schedule=schedule,choice=choice,
@@ -597,14 +615,14 @@ def report(rows):
     return out
 
 
-def choose(records):
+def choose(records,*,archived=False):
     """Family of the formal adaptive_v5: the best nested leave-one-unit-out lower
     confidence bound over all cells, with the parsimony rule PREFER. The
     conservative family reads the row pointers only and decides by lookup; the
     replay charges it its recorded scan time, which the development runs showed
     to be above its real online cost. It therefore yields only to a family
     whose bound is clearly higher. Ties keep the earlier family of FAMILIES."""
-    rows,chosen=nested(records)
+    rows,chosen=nested(records,archived=archived)
     per=defaultdict(lambda:defaultdict(list))
     for r in rows:
         per[r['schedule']][r['unit']].append(log(r['ratio']))
@@ -619,14 +637,14 @@ def choose(records):
                      **{f:{label:table[f][label] for label in ('all','multi')} for f in FAMILIES})
 
 
-def build(records):
+def build(records,*,archived=False):
     """Fit the three families on every calibration unit and name the formal adaptive_v5."""
-    family,info=choose(records)
+    family,info=choose(records,archived=archived)
     names=sorted(records[sorted(records)[0]])
     out={}
     for f in FAMILIES:
-        found=search(records,names,f)
-        out[f]=Model(records,names,f,**found['best'],gate=found['gate'])
+        found=search(records,names,f,archived=archived)
+        out[f]=Model(records,names,f,**found['best'],gate=found['gate'],archived=archived)
         info[f]=dict(info[f],parameters=found['best'],objective=found['objective'],
                      gate=[list(t) for t in sorted(found['gate'])])
     out['adaptive_v5']=out[family]

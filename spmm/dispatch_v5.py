@@ -7,7 +7,7 @@ and compared in the log domain, so large inputs do not dominate by absolute
 milliseconds. No test or hold-out timing, name or label is read here.
 """
 from collections import defaultdict
-from math import isfinite, log
+from math import isclose, isfinite, log
 from statistics import fmean, median
 import hashlib
 import json
@@ -18,7 +18,7 @@ import numpy as np
 from . import dispatch_v4 as d4
 from .cpu_backend import native
 from .dispatch_v3 import HORIZONS, horizon
-from .round5_design import candidates
+from .round5_design import REUSE as ARCHIVED_COUNTS, candidates
 from .stats import read
 
 LARGE_ROWS=196608
@@ -125,7 +125,17 @@ def units(names):
         yield group
 
 
-def calibration(folder,phases=PHASES,blocks=BLOCKS):
+def _reference_hashes(phase):
+    """Identifiers only. Never import timings from a historical experiment."""
+    from .round5_inputs import HIST, MANIFEST
+    if phase=='fit5':
+        rows=(r for r in read(MANIFEST) if r['phase']==phase)
+    else:
+        rows=read(HIST/f'{phase}_matrices.csv')
+    return {r['matrix']:r['sha256'] for r in rows}
+
+
+def calibration(folder,phases=PHASES,blocks=BLOCKS,*,baseline_counts=None):
     """Per-matrix records of this run's calibration rectangles; nothing else."""
     folder=Path(folder)
     records=defaultdict(dict)
@@ -133,28 +143,56 @@ def calibration(folder,phases=PHASES,blocks=BLOCKS):
         allowed=_inventory(phase)
         for block in blocks:
             spec=json.loads((folder/f'{phase}_{block}_run.json').read_text())
-            meta={r['matrix']:r for r in read(folder/f'{phase}_{block}_matrices.csv')}
-            if not set(meta)<=allowed:
+            rows=read(folder/f'{phase}_{block}_matrices.csv')
+            meta={r['matrix']:r for r in rows}
+            if len(meta)!=len(rows) or not set(meta)<=allowed:
                 raise ValueError('unexpected calibration matrix in '+phase)
+            counts=tuple(spec['counts']) if baseline_counts is None else baseline_counts
+            if baseline_counts is not None:
+                if set(meta)!=allowed or {n:r['sha256'] for n,r in meta.items()}!=_reference_hashes(phase):
+                    raise ValueError('V5 baseline requires the original calibration inputs: '+phase)
+                if (tuple(spec['widths'])!=blocks[block] or spec['rounds']<1
+                        or not set(counts)<=set(spec['counts'])):
+                    raise ValueError(f'V5 baseline requires measured reuse counts {counts} at all widths')
             skipped={(x['matrix'],x['k'],x['method']):x['reason']
                      for x in json.loads((folder/f'{phase}_{block}_skipped.json').read_text())}
             times=defaultdict(lambda:defaultdict(lambda:defaultdict(list)))
             events=defaultdict(dict)
+            trials=set()
             for r in read(folder/f'{phase}_{block}_raw.csv'):
                 if r['method']!=r['chosen'] or r['matrix'] not in meta:
                     raise ValueError('fixed calibration required')
+                name,k,m,n=r['matrix'],int(r['k']),r['method'],int(r['N'])
+                if baseline_counts is not None and (n not in counts or m not in candidates(k)):
+                    continue
+                trial=(name,k,m,n,int(r['trial']))
+                if trial in trials or not 0<=trial[-1]<spec['rounds'] or k not in spec['widths'] or n not in counts:
+                    raise ValueError('duplicate or out-of-grid calibration trial')
+                trials.add(trial)
                 rec=(float(r['prepare_ms']),float(r['call_ms']))
-                if not all(isfinite(v) and v>0 for v in rec):
+                if not all(isfinite(v) and v>0 for v in rec) or not isclose(
+                        rec[0]+n*rec[1],float(r['total_ms']),rel_tol=1e-9,abs_tol=1e-12):
                     raise ValueError('nonpositive or invalid measurement')
-                times[r['matrix'],int(r['k'])][r['method']][int(r['N'])].append(rec)
+                times[name,k][m][n].append(rec)
             for r in read(folder/f'{phase}_{block}_events.csv'):
-                events[r['matrix'],int(r['k'])][r['method']]=float(r['device_ms'])
+                name,k,m=r['matrix'],int(r['k']),r['method']
+                if baseline_counts is not None and m not in candidates(k):
+                    continue
+                if name not in meta or k not in spec['widths'] or m in events[name,k]:
+                    raise ValueError('duplicate or out-of-grid calibration event')
+                events[name,k][m]=float(r['device_ms'])
             for name in sorted(meta):
                 for k in spec['widths']:
                     per=times[name,k]
+                    if baseline_counts is not None:
+                        for m in candidates(k):
+                            if ((name,k,m) in skipped or any(len(per[m][n])!=spec['rounds'] for n in counts)
+                                    or not 0<events[name,k].get(m,0)<float('inf')):
+                                raise ValueError(f'incomplete V5 baseline: {name}, k={k}, {m}')
                     records[k][name]=dict(times={m:dict(v) for m,v in per.items()},events=events[name,k],
-                                          row=meta[name],trials=spec['rounds'],counts=tuple(spec['counts']),
-                                          missing={(n,kk,m):reason for (n,kk,m),reason in skipped.items() if n==name})
+                                          row=meta[name],trials=spec['rounds'],counts=counts,
+                                          missing={(n,kk,m):reason for (n,kk,m),reason in skipped.items()
+                                                   if n==name and (baseline_counts is None or m in candidates(k))})
     if not records:
         raise ValueError('no calibration records')
     return {k:dict(v) for k,v in records.items()}
@@ -189,13 +227,16 @@ def v4_view(folder,phases=('cal','train','tune'),blocks=BLOCKS):
     return data
 
 
-def _total(times,m,n):
+def _total(times,m,n,*,archived=False):
     """Predicted total time from medians. N=16 interpolates the 8 and 32 totals."""
     counts=sorted(times[m])
     if n in times[m]:
         return median(p+n*c for p,c in times[m][n])
     if n==16 and 8 in times[m] and 32 in times[m]:
-        return .5*(_total(times,m,8)+_total(times,m,32))
+        lo,hi=_total(times,m,8),_total(times,m,32)
+        # Historical R5 assigned N=16 the midpoint (N=20). A measured
+        # horizon always wins, and corrected interpolation uses (16-8)/24.
+        return .5*(lo+hi) if archived else (2*lo+hi)/3
     return _total(times,m,min(counts,key=lambda c:abs(c-n)))
 
 
@@ -219,7 +260,7 @@ def _geomean(values):
 
 class Table:
     """Frozen V5 decisions for one candidate pool."""
-    def __init__(self,records,pool,lam=0.,margin=0.,legacy=False):
+    def __init__(self,records,pool,lam=0.,margin=0.,legacy=False,*,archived=False):
         self.pool=pool;self.lam=lam;self.margin=margin;self.legacy=legacy
         rows={name:rec['row'] for recs in records.values() for name,rec in recs.items()}
         large=sorted(csr_bytes(r) for r in rows.values() if int(r['rows'])>=LARGE_ROWS)
@@ -238,7 +279,7 @@ class Table:
             if not valid:
                 raise ValueError(f'no complete calibration candidate for width {k}')
             self.accepted[k]=tuple(valid);self.excluded[k]=excluded
-            totals={name:{n:{m:_total(recs[name]['times'],m,n) for m in valid} for n in HORIZONS} for name in names}
+            totals={name:{n:{m:_total(recs[name]['times'],m,n,archived=archived) for m in valid} for n in HORIZONS} for name in names}
             cost={}
             for name in names:
                 for n in HORIZONS:
@@ -383,7 +424,7 @@ def _loss(records,table,group):
     return out
 
 
-def select_parameters(records,pool):
+def select_parameters(records,pool,*,archived=False):
     """Leave-one-matrix-out choice of prior weight and switch margin. Ties go to
     the simpler rule: the larger margin, then the stronger shrinkage."""
     groups=list(units(sorted({name for recs in records.values() for name in recs})))
@@ -393,13 +434,36 @@ def select_parameters(records,pool):
             per=[]
             for group in groups:
                 fold={k:{name:rec for name,rec in recs.items() if name not in group} for k,recs in records.items()}
-                per.extend(_loss(records,Table(fold,pool,lam,margin),group))
+                per.extend(_loss(records,Table(fold,pool,lam,margin,archived=archived),group))
             objective[lam,margin]=_geomean(per)
     best=min(objective,key=lambda key:(round(objective[key],12),-key[1],-key[0]))
     return best,objective
 
 
-def tables(folder):
+def baseline_models(folder,*,archived=False):
+    """Fit the two matched V5 controls on fresh R6 calibration measurements.
+
+    Keep the 32 original matrices and V5 pool. The historical control ignores
+    N=16 rows before fitting and reproduces the original class layout. V5.1
+    requires a measured N=16 for every candidate. Return (models, info) for
+    each call. Use the archived model set for width_v5 and simple_v5.
+    Freeze info and each deployed model's manifest() before evaluation.
+    """
+    from . import schedule_v5 as sv
+    counts=ARCHIVED_COUNTS if archived else HORIZONS
+    records=calibration(folder,baseline_counts=counts)
+    models,info=sv.build(records,archived=archived)
+    # As in tables(), width_v5 uses the full pool and does not depend on
+    # the prior or switch margin. Pass mode='width_v5' to Table.select().
+    models['width_v5']=Table(records,candidates,archived=archived)
+    models['simple_v5']=Simple()
+    info.update(revision='R5' if archived else 'V5.1',measured_counts=list(counts),
+                class_stride=2 if archived else 4,
+                candidates={str(k):list(candidates(k)) for k in sorted(records)})
+    return models,info
+
+
+def tables(folder,*,archived=False):
     """Every schedule of this round from the calibration rectangles of this run."""
     from . import schedule_v5 as sv
     records=calibration(folder)
@@ -407,10 +471,10 @@ def tables(folder):
     for schedule in FIT_MODES+('v5_oldprior',):
         pool=lambda k,s=schedule:candidates(k,s)
         if schedule=='v5_oldprior':
-            out[schedule]=Table(records,pool,legacy=True)
+            out[schedule]=Table(records,pool,legacy=True,archived=archived)
             continue
-        best,obj=select_parameters(records,pool)
-        out[schedule]=Table(records,pool,best[0],best[1])
+        best,obj=select_parameters(records,pool,archived=archived)
+        out[schedule]=Table(records,pool,best[0],best[1],archived=archived)
         parameters[schedule]=dict(lam=best[0],margin=best[1])
         objective[schedule]=[dict(lam=lam,margin=margin,objective=obj[lam,margin])
                              for lam in LAMBDAS for margin in MARGINS]
@@ -421,7 +485,7 @@ def tables(folder):
     out['width_v4']=out['adaptive_v4']=v4
     # R5b: the three conservative families, fitted on the same calibration
     # records; adaptive_v5 is the one with the best nested leave-one-unit-out bound.
-    models,schedule=sv.build(records)
+    models,schedule=sv.build(records,archived=archived)
     out.update(models)
     info=dict(parameters=parameters,objective=objective,schedules={s:SHARED[s] for s in V5},schedule=schedule)
     return out,info

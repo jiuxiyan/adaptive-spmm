@@ -1,6 +1,7 @@
 """R5b schedules: features, fold baseline, conservative rule, replay and nesting."""
 import json
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -9,7 +10,7 @@ from spmm import datasets, dispatch_v5 as d5, schedule_v5 as sv
 from spmm.round5_design import candidates
 
 WIDTHS=(16,64)
-COUNTS=(1,8,32)
+COUNTS=(1,8,16,32)
 
 
 def row(name,rows,nnz,longest,cv=1.,mean=7.,span=12.):
@@ -100,7 +101,83 @@ class Schedule(unittest.TestCase):
             self.assertEqual(len(full),len(sv.FEATURES))
         x=sv.from_row(row('z',1000,7000,1536,cv=6.))
         self.assertEqual(int(sv.classes(x[None,:],np.array([1000]))[0]),0)      # small tail
-        self.assertEqual(int(sv.classes(x[None,:],np.array([300000]))[0]),2)   # large tail
+        self.assertEqual(int(sv.classes(x[None,:],np.array([300000]))[0]),4)   # large tail
+
+    def test_all_eight_cells_and_exact_thresholds(self):
+        samples=[row('x',size,7*size,longest,cv=cv,mean=mean)
+                 for size in (196607,196608)
+                 for longest,cv,mean in ((256,1.5,28),(256,1.49,28),(255,1.,28),(255,1.,27.99))]
+        X=np.array([sv.from_row(r,True) for r in samples])
+        self.assertEqual(sv.classes(X,[r['rows'] for r in samples]).tolist(),list(range(8)))
+        self.assertEqual([sv.cell_of(x) for x in X],list(range(8)))
+        # Preserve the historical collision only in explicit archive mode.
+        old=[sv.from_row(row('x',size,10000,length,cv=cv,mean=mean)) for size,length,cv,mean
+             in [(100000,40,1.,30.),(300000,512,2.,5.)]]
+        self.assertEqual([sv.cell_of(x,archived=True) for x in old],[2,2])
+        self.assertEqual([sv.cell_of(x) for x in old],[2,4])
+
+    def test_measured_sixteen_participates_in_training_and_replay(self):
+        # Only the tail class at N=16 benefits from switching. Other horizons
+        # and all default choices favour Tile.
+        records={16:make_records()[16]}
+        for name,r in records[16].items():
+            for method,times in r['times'].items():
+                for h in times:
+                    cost=5. if method=='tile' else 10.
+                    if name in ('c','d') and method=='balance' and h==16:
+                        cost=.01
+                    times[h]=[(cost,.001)]*3
+        names=sorted(records[16])
+        found=sv.search(records,names,'v5_conservative')
+        self.assertIn((0,16,16),found['gate'])
+        model=sv.Model(records,names,'v5_conservative',**found['best'],gate=found['gate'])
+        self.assertTrue(model.needs_scan(16,16))
+        trace={}
+        self.assertEqual(model.entry(records[16]['c']['row'],16,16,trace=trace),'balance')
+        self.assertFalse(trace['gated'])
+        self.assertFalse(any(h==16 for s,k,h in sv.search(
+            records,names,'v5_conservative',archived=True)['gate']))
+
+    def test_archived_fold_is_separate(self):
+        records=make_records()
+        for recs in records.values():
+            for rec in recs.values():
+                rec['counts']=(1,8,32)
+                for times in rec['times'].values():
+                    del times[16]
+        names=sorted(records[16])
+        old=sv.Fold(records,names,archived=True)
+        corrected=sv.Fold(records,names)
+        self.assertIsNot(old,corrected)
+        t=sv.HORIZONS.index(16)
+        np.testing.assert_allclose(old.T[16][:,:,t],(old.T[16][:,:,1]+old.T[16][:,:,3])/2)
+        np.testing.assert_allclose(corrected.T[16][:,:,t],(2*old.T[16][:,:,1]+old.T[16][:,:,3])/3)
+        rows,_=sv.nested({16:records[16]},archived=True)
+        self.assertEqual({r['N'] for r in rows},{1,8,32})
+
+    def test_control_interfaces_for_round_six(self):
+        def subset(folder,*,baseline_counts):
+            self.assertEqual(folder,'current')
+            records=make_records()
+            for recs in records.values():
+                for rec in recs.values():
+                    rec['counts']=baseline_counts
+                    for m,times in rec['times'].items():
+                        rec['times'][m]={n:times[n] for n in baseline_counts}
+            return {16:records[16]}
+        with patch.object(d5,'calibration',side_effect=subset):
+            for archived in (True,False):
+                models,info=d5.baseline_models('current',archived=archived)
+                counts=(1,8,32) if archived else (1,8,16,32)
+                self.assertEqual(info['measured_counts'],list(counts))
+                self.assertEqual(info['class_stride'],2 if archived else 4)
+                self.assertEqual(info['revision'],'R5' if archived else 'V5.1')
+                self.assertEqual(info[info['family']]['all']['cells'],6*len(counts))
+                self.assertEqual(models['adaptive_v5'].archived,archived)
+                self.assertEqual(models['width_v5'].select(None,16,16,'width_v5'),
+                                 models['adaptive_v5'].width[16])
+                self.assertIsInstance(models['simple_v5'],d5.Simple)
+                d5.digest(dict(info=info,models={n:m.manifest() for n,m in models.items()}))
 
     def test_conservative_rule(self):
         records=make_records()
