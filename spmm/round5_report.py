@@ -189,6 +189,7 @@ def selection(data,meta,rounds,tables,keys):
         best=_cost(case,row['best_ext'],rounds)
         best_old=_cost(case,row['best_old'],rounds)
         v5=_cost(case,V5,rounds)
+        row['lib_ms']=lib if lib is not None else ''
         row['lib_over_best_old']=lib/best_old if lib and best_old else ''
         row['lib_over_best_ext']=lib/best if lib and best else ''
         row['v5_over_best_ext']=v5/best if v5 and best else ''
@@ -585,7 +586,7 @@ def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts
             return f"{a/b:.3f}×" if a and b else '—'
         v4=ratio(r['width_v4_ms'],r['adaptive_v4_ms']) if r['adaptive_v4_ms']!='' else '—'
         text.append(f"| {name} | {k} | {n} | {r[V5]} | {ratio(r[W5+'_ms'],r[V5+'_ms'])} | "
-                    f"{ratio(r[LIB+'_ms'],r[V5+'_ms'])} | {v4} |")
+                    f"{ratio(r['lib_ms'],r[V5+'_ms'])} | {v4} |")
     stress=read(folder/'rank_stress.csv') if (folder/'rank_stress.csv').exists() else []
     odd=[r for r in stress if int(r['rank'])!=int(r['rank_reference']) or float(r['projection_error'])>=1e-4
          or float(r['orthogonality'])>=1e-5]
@@ -616,9 +617,9 @@ def _text(folder,plan,ops,dev,solve,sel,transfer,space,meta,rounds,widths,counts
                '|---|---|---:|---:|---:|---|---|---:|']
         for r in state:
             copy=f"{r['copy_gib_s']:.1f}" if 'copy_gib_s' in r else '—'
-            text.append(f"| {r['rectangle']} | {r['moment']} | {r.get('sm_mhz','—')} | {r.get('memory_mhz','—')} | "
-                        f"{r.get('temperature_c','—')} | {r.get('power_w','—')} / {r.get('power_limit_w','—')} | "
-                        f"{r.get('throttle_reasons','—')} | {copy} |")
+            text.append(f"| {r['rectangle']} | {r['moment']} | {r.get('sm_mhz') or '—'} | {r.get('memory_mhz') or '—'} | "
+                        f"{r.get('temperature_c') or '—'} | {r.get('power_w') or '—'} / {r.get('power_limit_w') or '—'} | "
+                        f"{r.get('throttle_reasons') or '—'} | {copy} |")
         text+=['',f"采样在各矩形前后和求解、诊断结束时的计时之外进行，nvidia-smi 字段为瞬时读数；设备拷贝带宽为 64 MiB "
                f"单次拷贝 5 次的中位数（读加写），本轮范围 {min(copies):.1f}–{max(copies):.1f} GiB/s。开发阶段的校准重测出现过"
                "同一计算核在两次会话间相差 25–35% 而时钟、温度读数不变的情况，因此这些采样只描述运行环境，不用于修正任何计时。"]

@@ -42,6 +42,9 @@ def _identity(phase,meta,changes):
     lock=read(r5.MANIFEST)
     if phase=='cal':
         expected={r['matrix']:r['sha256'] for r in read(p.THIRD/'cal_matrices.csv')}
+    elif phase in ('train','tune'):
+        # R4 re-measured these calibration inputs and published their fingerprints.
+        expected={r['matrix']:r['sha256'] for r in read(p.FOURTH/f'{phase}_matrices.csv')}
     elif phase=='test':
         expected={r['matrix']:r['sha256'] for r in read(p.THIRD/'test_matrices.csv')}
         expected.update(large_inputs.DIGESTS)

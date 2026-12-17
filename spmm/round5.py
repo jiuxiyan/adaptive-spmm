@@ -109,10 +109,16 @@ def gpu_state(backend,tag,moment,start,samples):
     try:
         text=subprocess.run(['nvidia-smi',f'--query-gpu={query}','--format=csv,noheader,nounits'],
                             capture_output=True,text=True,timeout=30).stdout.strip()
-        sm,mem,temp,power,limit,reasons=[x.strip() for x in text.split(',')]
-        sample.update(sm_mhz=float(sm),memory_mhz=float(mem),temperature_c=float(temp),
-                      power_w=float(power),power_limit_w=float(limit),throttle_reasons=reasons)
-    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        # WSL keeps the units and reports the power limit as [N/A]; read each
+        # field on its own so one unavailable value drops nothing else.
+        fields=[x.strip() for x in text.split(',')]
+        if len(fields)!=6:
+            raise ValueError(f'unexpected nvidia-smi output: {text[:80]}')
+        for name,value in zip(('sm_mhz','memory_mhz','temperature_c','power_w','power_limit_w'),fields):
+            first=value.split()[0] if value.split() else ''
+            sample[name]=float(first) if first.replace('.','',1).isdigit() else None
+        sample['throttle_reasons']=fields[5]
+    except (OSError,ValueError,IndexError,subprocess.SubprocessError) as exc:
         sample['query_error']=str(exc)[:200]
     try:
         cp=backend.xp
