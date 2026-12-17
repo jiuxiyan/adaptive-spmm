@@ -139,8 +139,12 @@ def _product(xp,L,H):
     return L @ H
 
 
-def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None,profile_update=False):
-    """W must be the already computed A@V. No repeated multiply or inverse."""
+def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None,profile_update=False,fused=None):
+    """W must be the already computed A@V. No repeated multiply or inverse.
+
+    fused (R6 application ablation) receives the fitted Y and applies both
+    updates of the step in place to X and R, which are then the two halves of
+    one array. The fit itself is unchanged."""
     W=W.astype(xp.float64,copy=False)
     V=V.astype(xp.float64,copy=False)
     if profile_sync is not None:
@@ -154,7 +158,10 @@ def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None,profile_up
         stats['rank_last']=int(rank)
     if profile_update:
         start=clock()
-    X,R=X+_product(xp,V,Y),R-_product(xp,W,Y)
+    if fused is None:
+        X,R=X+_product(xp,V,Y),R-_product(xp,W,Y)
+    else:
+        fused(Y)
     if profile_update:
         # Opt-in diagnostic (R5): the FP64 update, separate from the fit.
         profile_sync()
@@ -201,9 +208,35 @@ def _setup_pc(A,kind,backend,ilu_params):
     raise ValueError(kind)
 
 
+def _device_csr(xp,A64):
+    """The same FP64 CSR as the host true-residual product, on the device."""
+    import cupyx.scipy.sparse as sparse
+    return sparse.csr_matrix((xp.asarray(A64.data),xp.asarray(A64.indices),xp.asarray(A64.indptr)),
+                             shape=A64.shape)
+
+
+def _accumulate(xp,G,U,Y):
+    """One FP64 GEMM adds U@Y to G in place (cuBLAS beta=1). Row-major G
+    (r x s) is the column-major matrix G^T (s x r) = Y^T U^T, with Y read as
+    column-major s x q and U as column-major q x r."""
+    import ctypes
+    from cupy.cuda import cublas
+    if not (G.flags.c_contiguous and U.flags.c_contiguous):
+        raise ValueError('fused update needs contiguous arrays')
+    Y=xp.ascontiguousarray(Y)
+    r,s=G.shape
+    q=Y.shape[0]
+    one=ctypes.c_double(1.0)
+    handle=xp.cuda.get_cublas_handle()
+    cublas.setStream(handle,xp.cuda.get_current_stream().ptr)
+    cublas.dgemm(handle,0,0,s,r,q,ctypes.addressof(one),Y.data.ptr,s,U.data.ptr,q,
+                 ctypes.addressof(one),G.data.ptr,s)
+
+
 def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter=160,
           reuse_hint=16,refresh=12,trace=False,ilu_params=(1.e-9,20.),
-          ls_mode=None,profile_ls=False,profile_parts=False):
+          ls_mode=None,profile_ls=False,profile_parts=False,
+          residual='host',update='separate',mirror=False):
     """Repeated minimum-residual block projection. All columns share one subspace.
 
     A is immutable, canonical FP32 CSR. F is a host matrix; X0=0. Use the same
@@ -221,21 +254,44 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     profile_parts (R5, needs profile_ls) additionally reports the preconditioner
     (pc_ms, no extra synchronization) and the FP64 update (update_ms, one extra
     synchronization per step) in the same diagnostic rounds.
+
+    R6 application ablation, off by default and never used by the formal solver
+    table. residual='device' evaluates the true residual with the same FP64 CSR
+    on the device; the build of that copy, the transfers and the final host
+    solution are inside the total. A norm within a relative 1e-9 of the
+    tolerance, or a non-finite one, is recomputed on the host and counted.
+    update='fused' keeps X and R as the halves of one array and applies both
+    updates with one GEMM. mirror (untimed, diagnostics only) also evaluates
+    every device residual on the host and reports the largest difference.
     """
     if ls_mode not in _LS_MODES:
         raise ValueError('ls_mode must be None, svd, qr, hybrid or guarded')
+    if residual not in ('host','device') or update not in ('separate','fused'):
+        raise ValueError('residual must be host or device, update separate or fused')
     if (A.shape[0]!=A.shape[1] or F.ndim!=2 or F.shape[0]!=A.shape[0] or
             F.shape[1]<1 or tol<=0 or maxiter<1 or refresh<1 or not np.isfinite(F).all()):
         raise ValueError('invalid system or stopping rule')
     backend.sync()
     start=clock()
     xp=backend.xp
-    s=F.shape[1]
+    m,s=A.shape[0],F.shape[1]
     A64=A.astype(np.float64)
     F=np.ascontiguousarray(F,dtype='d')
     pc=_setup_pc(A64,preconditioner,backend,ilu_params)
-    R=xp.asarray(F)
-    X=xp.zeros_like(R)
+    on_device=residual=='device' and xp is not np
+    A64d=_device_csr(xp,A64) if on_device else None
+    Fd=xp.asarray(F)
+    fused=update=='fused' and xp is not np
+    if fused:
+        # G = [X; R]: both halves stay contiguous row blocks.
+        G=xp.zeros((2*m,s),dtype=xp.float64)
+        X,R=G[:m],G[m:]
+        xp.copyto(R,Fd)
+        U=xp.empty((2*m,s),dtype=xp.float64)
+        apply_fused=lambda Y:_accumulate(xp,G,U,xp.asarray(Y,dtype=xp.float64))
+    else:
+        R=Fd
+        X=xp.zeros_like(R)
     denom=_col_norm(np,F)
     denom[denom==0]=1.
     scale=xp.asarray(denom)
@@ -258,11 +314,15 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
             stats['update_ms']=0.
     errors=_col_norm(np,F)/denom
     x_host=np.zeros_like(F)
+    device_checks=0;host_fallbacks=0;fallback_ms=0.;mirror_max=0.
     if errors.max()>tol:
         for step in range(1,maxiter+1):
             if parts:
                 tick=clock()
             V=backend.array(pc(R))
+            if fused:
+                # The preconditioned residual is the FP32 upper half of U.
+                xp.copyto(U[:m],V)
             backend.sync()
             if parts:
                 stats['pc_ms']+=ms(tick)
@@ -271,9 +331,11 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
             backend.sync()
             av+=ms(tick)
             calls+=1
+            if fused:
+                xp.multiply(W,-1.,out=U[m:],casting='unsafe')
             X,R,rank=correction(xp,X,R,V,W,ls_mode,stats=stats,
                                  profile_sync=backend.sync if profile_ls else None,
-                                 profile_update=parts)
+                                 profile_update=parts,fused=apply_fused if fused else None)
             steps=step
             min_rank=min(min_rank,int(rank))
             estimate=float(xp.max(_col_norm(xp,R)/scale))
@@ -282,21 +344,48 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
             measure=step%refresh==0 or estimate<=tol or step==maxiter or rank==0
             if measure:
                 tick=clock()
-                x_host=backend.host(X)
-                true=F-A64@x_host
-                errors=_col_norm(np,true)/denom
+                if on_device:
+                    true=Fd-A64d@X
+                    errors=_col_norm(xp,true)/scale
+                    peak=float(xp.max(errors))
+                    device_checks+=1
+                    if mirror:
+                        checked=F-A64@backend.host(X)
+                        mirror_max=max(mirror_max,float(np.abs(checked-backend.host(true)).max()/
+                                                         max(float(np.abs(F).max()),1e-300)))
+                    # Keep the stopping decision of the host norm at its boundary.
+                    if not np.isfinite(peak) or abs(peak-tol)<=1e-9*tol:
+                        checked=F-A64@backend.host(X)
+                        errors=_col_norm(np,checked)/denom
+                        true=checked
+                        host_fallbacks+=1
+                else:
+                    x_host=backend.host(X)
+                    true=F-A64@x_host
+                    errors=_col_norm(np,true)/denom
                 if not np.isfinite(errors).all():
                     raise ArithmeticError('non-finite true residual')
-                R=xp.asarray(true)
+                if fused:
+                    xp.copyto(G[m:],xp.asarray(true))
+                else:
+                    R=xp.asarray(true)
                 backend.sync()
                 checks+=ms(tick)
             if trace:
                 hist.append([step,estimate,float(errors.max()) if measure else None])
             if measure and (errors.max()<=tol or rank==0):
                 break
+    if on_device or fused:
+        # The caller receives the final host solution.
+        x_host=backend.host(X)
     backend.sync()
     total=ms(start)
+    extra={}
+    if on_device:
+        extra=dict(device_checks=device_checks,host_fallbacks=host_fallbacks,fallback_ms=fallback_ms)
+        if mirror:
+            extra['mirror_max_diff']=mirror_max
     return x_host,dict(chosen=choice,calls=calls,steps=steps,rank_min=min_rank,
                        prepare_ms=prep,av_ms=av,verify_ms=checks,total_ms=total,
                        residual=float(errors.max()),residuals=errors.tolist(),
-                       ok=bool(errors.max()<=tol),history=hist,**(stats or {}))
+                       ok=bool(errors.max()<=tol),history=hist,**(stats or {}),**extra)
