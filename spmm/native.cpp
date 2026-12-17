@@ -398,3 +398,78 @@ extern "C" int signature5(int m, const i32* p, const i32* j, double* out) {
     if (nnz >= 28 * idx(m)) return 6;
     return 7;
 }
+
+// R6 bounded probe. The four-row strata and prefix lengths match signature5.
+// Only sampled row boundaries and sampled prefixes are read. Canonical CSR is
+// a precondition; the range checks below guard the samples, not the whole CSR.
+extern "C" int probe6(int m, int n, int capacity, const i32* p, const i32* j, double* out) {
+    const idx groups = (idx(m) + 3) / 4, samples = std::min<idx>(groups, 128);
+    idx rows = 0, empty = 0, total = 0, squares = 0;
+    idx items = 0, unique = 0, span = 0, first_span = 0, active_groups = 0;
+    int longest = 0, previous_end = 0;
+    for (idx s = 0; s < samples; ++s) {
+        const idx r = 4 * (((2*s + 1) * groups) / (2*samples));
+        const int size = std::min<idx>(4, idx(m) - r);
+        int next[4], end[4], head[4] = {INT32_MAX, INT32_MAX, INT32_MAX, INT32_MAX};
+        int first_min = INT32_MAX, first_max = -1;
+        int begin = p[r];
+        if (begin < previous_end) return -1;
+        for (int i = 0; i < size; ++i) {
+            const int stop = p[r+i+1];
+            if (stop < begin || stop > capacity) return -1;
+            const int length = stop - begin;
+            ++rows;
+            total += length;
+            squares += idx(length) * length;
+            longest = std::max(longest, length);
+            if (length) {
+                const int count = std::min(length, 32);
+                items += count;
+                next[i] = begin + 1;
+                end[i] = begin + count;
+                head[i] = j[begin];
+                if (head[i] < 0 || head[i] >= n) return -2;
+                first_min = std::min(first_min, head[i]);
+                first_max = std::max(first_max, head[i]);
+            } else {
+                ++empty;
+            }
+            begin = stop;
+        }
+        previous_end = begin;
+        if (first_max < 0) continue;
+        ++active_groups;
+        first_span += first_max - first_min;
+        // Merge sorted prefixes. Exhausted streams have a sentinel head.
+        // Every sampled column index is fetched once, including the endpoints.
+        for (;;) {
+            const int col = min(min(head[0],head[1]), min(head[2],head[3]));
+            if (col == INT32_MAX) break;
+            ++unique;
+            for (int i = 0; i < size; ++i) {
+                if (head[i] != col) continue;
+                if (next[i] == end[i]) {
+                    head[i] = INT32_MAX;
+                } else {
+                    const int value = j[next[i]++];
+                    if (value <= col || value >= n) return -2;
+                    span += value - col;
+                    head[i] = value;
+                }
+            }
+        }
+    }
+    const double mean = rows ? double(total) / rows : 0.;
+    out[0] = unique ? double(items) / unique : 0.;
+    out[1] = rows > empty ? double(span) / (rows - empty) : 0.;
+    out[2] = active_groups ? double(first_span) / active_groups : 0.;
+    out[3] = mean;
+    out[4] = mean ? std::sqrt(std::max(0., double(squares)/rows - mean*mean))/mean : 0.;
+    out[5] = samples;
+    out[6] = rows;
+    out[7] = items;
+    out[8] = unique;
+    out[9] = empty;
+    out[10] = longest;
+    return 0;
+}

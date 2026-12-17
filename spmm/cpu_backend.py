@@ -46,6 +46,8 @@ def native():
     # R5b. Pointer-only statistics of the conservative schedule.
     lib.pointer_stats.argtypes=[ct.c_int,ct.c_void_p,ct.c_void_p]
     lib.pointer_stats.restype=None
+    lib.probe6.argtypes=[ct.c_int]*3+[ct.c_void_p]*3
+    lib.probe6.restype=ct.c_int
     native._lib=lib
     return lib
 

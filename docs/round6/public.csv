@@ -1,0 +1,3 @@
+phase,matrix,rows,cols,nnz,sha256,longest,empty_rows,url,source_edges,orientation,source_bytes,source_sha256
+public6,web-Stanford,281903,281903,2312497,8832ca21d6adbd50beea66595ecbdcb1f1a65652640ff164e10656b588dcc381,255,172,https://snap.stanford.edu/data/web-Stanford.txt.gz,2312497,directed,8908378,49bfc0e366c3028dbd84e8557b09287cbd61051bde29d160c277688c727cb679
+public6,com-youtube,1134890,1134890,5975248,9a78109eb7387df4467ebe8711457295dd7b7aa044c5a702c34d60555b3afd51,28754,0,https://snap.stanford.edu/data/bigdata/communities/com-youtube.ungraph.txt.gz,2987624,symmetric,10590328,dff1b97ba7d2fa9c59884b67dcd2275e717ff9501f86ed82ce6582ed4971f3e0
