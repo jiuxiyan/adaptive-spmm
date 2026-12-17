@@ -18,6 +18,11 @@ def initial(f,k):
 
 
 def prepare(backend,A,k,method,reuse):
+    tables=getattr(backend,'v6_tables',None)
+    if tables is not None and method in tables:
+        # R6. Same contract: A, k, N and the frozen table, inside the timed job.
+        choice=tables[method].select(A,k,reuse,method)
+        return choice,backend.prepare(A,k,choice)
     if method in V5_MODES:
         # R5. Selection sees only A, k, N and the frozen table, inside the timed job.
         choice=backend.v5_tables[method].select(A,k,reuse,method)
