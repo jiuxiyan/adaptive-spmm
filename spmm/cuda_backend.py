@@ -39,6 +39,24 @@ R5_VEC_WARPS, R5_UNION_WARPS = 4, 4
 # and every output row keeps its index.
 _R5B_NAMES = ("first_column", "permute_rows", "tile_sorted", "compact_sorted") + tuple(
     f"wide_sorted_{k}_{R5_WIDE['segment']}_{R5_WIDE['warps']}" for k in _R5_WIDTHS)
+# R6. The formal widths, the two new all-width paths and the sorted twin of
+# the vectorized wide kernel. tail_cta is locked to one (limit, warps) pair
+# after the development sweep on the calibration inputs; every swept variant
+# stays compiled so that the comparison can be repeated. merge4 uses S lanes
+# per four-row group and V consecutive floats per lane; the sliced wide
+# variants (V=1, one warp per 32 columns) are the development comparison.
+_R6_WIDTHS = (1, 4, 16, 32, 64, 128)
+# Locked after the calibration sweep (scripts/round6_tail_sweep.py): of the six
+# (limit, warps) pairs, 256 by eight warps had the lowest geometric mean of
+# call time relative to the fastest old direct path over 40 inputs x 6 widths.
+R6_TAIL = dict(limit=256, warps=8)
+R6_TAIL_BLOCKS = 192   # grid-stride CTAs for the long rows
+R6_MERGE4_WARPS = 4
+_R6_TAIL_NAMES = tuple(f"tail_cta_{limit}_{warps}" for limit in (128, 256, 512) for warps in (4, 8))
+_R6_MERGE4 = {1: (1, 1), 4: (4, 1), 16: (16, 1), 32: (32, 1), 64: (32, 2), 128: (32, 4)}
+_R6_NAMES = ("tail_queue",) + _R6_TAIL_NAMES + tuple(
+    f"merge4_{k}_{s}_{v}_{R6_MERGE4_WARPS}" for k, (s, v) in _R6_MERGE4.items()) + (
+    "merge4_64_32_1_4", "merge4_128_32_1_4", "vec_sorted_64_4", "vec_sorted_128_4")
 _SOURCE = Path(__file__).with_name("cuda_kernels.cu")
 
 
@@ -297,6 +315,10 @@ class CUDA:
     r5_wide_only = ("direct_wide", "packed_wide", "direct_vec", "union4", "union2", "sorted_wide")
     # R5b. Direct paths whose kernel visits the rows in first-column order.
     r5_sorted = ("sorted_tile", "sorted_compact", "sorted_wide")
+    # R6. sorted_vec is wide only; tail_cta and merge4 upload the CSR directly
+    # and prepare their own device-side state.
+    r6_wide_only = ("sorted_vec",)
+    r6_kernels = ("tail_cta", "merge4")
     # Set only by the R5 transfer diagnostics ("static" or "query"); None keeps
     # the production budget basis of every path.
     budget_override = None
@@ -316,7 +338,7 @@ class CUDA:
         self.lib = _CuSparse(cp)
         self.module = cp.RawModule(code=_SOURCE.read_text(encoding="utf-8"), options=("--std=c++17",))
         self.kernel = {name: self.module.get_function(name)
-                       for name in _NAMES + _V3_NAMES + _V4_NAMES + _R5_NAMES + _R5B_NAMES}
+                       for name in _NAMES + _V3_NAMES + _V4_NAMES + _R5_NAMES + _R5B_NAMES + _R6_NAMES}
 
     def metadata(self):
         cp = self.xp
@@ -337,7 +359,15 @@ class CUDA:
                             vec_warps=R5_VEC_WARPS, union_warps=R5_UNION_WARPS,
                             wide_widths=list(_R5_WIDTHS), union_record_bytes=20,
                             direct="three cp.asarray uploads, memGetInfo budget",
-                            union="pinned record buffer, one memcpyAsync, memGetInfo budget"))
+                            union="pinned record buffer, one memcpyAsync, memGetInfo budget"),
+                    r6=dict(widths=list(_R6_WIDTHS), tail_limit=R6_TAIL["limit"],
+                            tail_warps=R6_TAIL["warps"], tail_blocks=R6_TAIL_BLOCKS,
+                            tail="three cp.asarray uploads, device queue of rows longer than the limit, "
+                                 "one launch: Compact mapping for short rows, CTA per long row and 32 columns",
+                            merge4=dict(warps=R6_MERGE4_WARPS, lanes_per_group={k: s for k, (s, v) in _R6_MERGE4.items()},
+                                        floats_per_lane={k: v for k, (s, v) in _R6_MERGE4.items()},
+                                        layout="cursor merge of four adjacent rows on the original CSR, no format"),
+                            sorted_vec="wide_rows COOP=false SORTED=true, first-column order as sorted_wide"))
 
     def sync(self):
         self.xp.cuda.get_current_stream().synchronize()
@@ -369,15 +399,18 @@ class CUDA:
                   or method in self.v4_methods or method in self.r5_packed)
         staged = method in self.r5_union  # row-group format built in pinned memory
         direct = (method in self.methods or method in self.extra_methods
-                  or method in self.r5_direct or staged or method in self.r5_sorted)
+                  or method in self.r5_direct or staged or method in self.r5_sorted
+                  or method in self.r6_kernels or method in self.r6_wide_only)
         if not packed and not direct:
             raise ValueError(f"Unknown CUDA method: {method}")
         if not isinstance(k, (int, np.integer)) or min(m, n, k) <= 0:
             raise ValueError("Expected positive dimensions and integer width")
         k = int(k)
-        if method in self.r5_wide_only and k not in _R5_WIDTHS:
+        if (method in self.r5_wide_only or method in self.r6_wide_only) and k not in _R5_WIDTHS:
             # A scalar or packet fallback must never be reported as a wide kernel.
             raise ValueError(f"{method} supports only 64 and 128 columns, got {k}")
+        if method == "merge4" and k not in _R6_MERGE4:
+            raise ValueError(f"merge4 supports only {tuple(_R6_MERGE4)} columns, got {k}")
         if max(m, n, k, A.nnz) > _I32:
             raise ValueError("CUDA sparse dimensions/nnz exceed int32")
         if A.format != "csr" or A.dtype != np.float32 or A.indptr.dtype != np.int32 \
@@ -415,8 +448,10 @@ class CUDA:
             _require(resident, budget)
             sparse = tuple(cp.asarray(t, order="C") for t in (A.indptr, A.indices, A.data))
             run = _LibraryPlan(cp, self.lib, sparse, m, n, k, method, budget - resident)
-        elif method in self.r5_direct or method in self.r5_sorted:
+        elif method in self.r5_direct or method in self.r5_sorted or method in self.r6_wide_only:
             run = self._prepare_direct(A, k, method, budget)
+        elif method in self.r6_kernels:
+            run = self._prepare_r6(A, k, method, budget)
         else:
             run = self._prepare_kernel(A, k, method, budget)
 
@@ -465,6 +500,9 @@ class CUDA:
         cp = self.xp
         m = a.shape[0]
         _require(4*(m+1) + 8*a.nnz, budget)
+        if method in self.r6_wide_only:
+            # R6. First-column keys, the row order and the sorted offsets.
+            _require(4*(m+1) + 8*a.nnz + 12*m + 4, budget)
         # Keep the pageable sources alive until the staging copy has read them.
         sources = (a.indptr, a.indices, a.data)
         data = tuple(cp.asarray(x, order="C") for x in sources)
@@ -472,7 +510,7 @@ class CUDA:
             launch = self._v3_launch("tile", data, m, k)
         elif method == "direct_compact":
             launch = self._compact_launch(data, m, k)
-        elif method in self.r5_sorted:
+        elif method in self.r5_sorted or method in self.r6_wide_only:
             launch = self._sorted_launch(method.removeprefix("sorted_"), data, m, k)
         else:
             launch = self._v5_launch(method.removeprefix("direct_"), data, m, k)
@@ -483,6 +521,79 @@ class CUDA:
             launch(b, c)
             return c
         return run
+
+    def _prepare_r6(self, a, k, method, budget):
+        """R6. tail_cta and merge4: three direct CSR uploads, then only
+        device-side preparation. No host pass reads the row structure."""
+        cp = self.xp
+        m = a.shape[0]
+        if method not in self.r6_kernels:
+            raise ValueError(method)
+        capacity = 0
+        if method == "tail_cta":
+            limit = R6_TAIL["limit"]
+            # No more than nnz/(limit+1) rows can exceed the limit.
+            capacity = min(m, a.nnz//(limit+1))
+        _require(4*(m+1) + 8*a.nnz + 4*capacity + 4, budget)
+        sources = (a.indptr, a.indices, a.data)
+        data = tuple(cp.asarray(x, order="C") for x in sources)
+        launch = (self._tail_launch(data, m, k, capacity, budget) if method == "tail_cta"
+                  else self._merge4_launch(data, m, k))
+        shape = (m, k)
+
+        def run(b, _sources=sources):
+            c = cp.empty(shape, dtype=cp.float32)
+            launch(b, c)
+            return c
+        return run
+
+    def _tail_launch(self, data, m, k, capacity, budget):
+        """R6 tail_cta. The queue of long rows is built once per plan on the
+        device: a zeroed counter and one grid-stride compaction. Every call is
+        a single launch; its leading blocks loop over (long row, column tile)
+        items and exit at once when the queue is shorter than the bound, the
+        remaining blocks are the Compact mapping of the short rows."""
+        cp = self.xp
+        limit, warps = R6_TAIL["limit"], R6_TAIL["warps"]
+        queue = cp.empty(max(capacity, 1), dtype=cp.int32)
+        count = cp.zeros(1, dtype=cp.int32)
+        if capacity:
+            threads = 256
+            blocks = min((m+threads-1)//threads, 1024)
+            self.kernel["tail_queue"]((blocks,), (threads,),
+                                      (data[0], queue, count, np.int32(m), np.int32(limit)))
+        threads = 32*warps
+        tasks = m if k == 1 else ((m+1)//2)*((k+3)//4)
+        short_blocks = (tasks+threads-1)//threads
+        tiles = (k+31)//32
+        long_blocks = min(capacity*tiles, R6_TAIL_BLOCKS)
+        if short_blocks + long_blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        fn = self.kernel[f"tail_cta_{limit}_{warps}"]
+        M, K = np.int32(m), np.int32(k)
+        short, long_ = np.int32(short_blocks), np.int32(long_blocks)
+
+        def launch(b, c):
+            fn((short_blocks+long_blocks,), (threads,),
+               (*data, b, c, queue, count, M, K, short, long_))
+        return launch
+
+    def _merge4_launch(self, data, m, k):
+        """R6 merge4. One sub-warp per four adjacent rows; wide groups are
+        sliced across warps only in the development variants."""
+        s, v = _R6_MERGE4[k]
+        warps = R6_MERGE4_WARPS
+        fn = self.kernel[f"merge4_{k}_{s}_{v}_{warps}"]
+        groups = (m+3)//4
+        needed = ((groups + 32//s - 1)//(32//s))*(k//(s*v))
+        blocks = (needed + warps - 1)//warps
+        if blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        M = np.int32(m)
+
+        def launch(b, c):
+            fn((blocks,), (32*warps,), (*data, b, c, M))
+        return launch
 
     def _sorted_arrays(self, data, m):
         """R5b. The CSR arrays in stable first-column order, and the original
@@ -511,7 +622,14 @@ class CUDA:
             if k not in _R5_WIDTHS:
                 raise ValueError(f"sorted_wide supports only 64 and 128 columns, got {k}")
             warps = R5_WIDE["warps"]
-            fn = self.kernel[f"wide_sorted_{k}_{R5_WIDE['segment']}_{warps}"]
+            fn = self.kernel[f"wide_sorted_{k}_{R5_WIDE['segment']}_{R5_WIDE['warps']}"]
+            blocks, block = (m + warps - 1)//warps, (32*warps,)
+        elif name == "vec":
+            # R6. The vectorized mapping of direct_vec on the sorted arrays.
+            if k not in _R5_WIDTHS:
+                raise ValueError(f"sorted_vec supports only 64 and 128 columns, got {k}")
+            warps = R5_VEC_WARPS
+            fn = self.kernel[f"vec_sorted_{k}_{warps}"]
             blocks, block = (m + warps - 1)//warps, (32*warps,)
         elif name == "tile":
             fn, blocks, block = self.kernel["tile_sorted"], (m*k + 255)//256, (256,)
@@ -526,7 +644,7 @@ class CUDA:
         M, K = np.int32(m), np.int32(k)
 
         def launch(b, c, _arrays=arrays, _order=order):
-            if name == "wide":
+            if name in ("wide", "vec"):
                 fn((blocks,), block, (*_arrays, b, c, M, _order))
             else:
                 fn((blocks,), block, (*_arrays, b, c, M, K, _order))

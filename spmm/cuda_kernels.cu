@@ -503,11 +503,14 @@ extern "C" __global__ void balance_merge(const int* rows, const float* parts,
 // sparsity patterns, the second result reuses the first dense load. The
 // equality check is per tap; no structural assumptions are made on values.
 // Different row lengths finish independently. The last row may be unpaired.
-template<int V, bool SORTED = false>
+// LIMIT > 0 (R6 tail_cta): a member longer than LIMIT is written by its own
+// CTA and is skipped here; a short member keeps its own accumulation order.
+template<int V, bool SORTED = false, int LIMIT = 0>
 __device__ __forceinline__ void pair_vector(const int* ptr, const int* idx,
                                            const float* val, const float4* b, float4* c,
-                                           int m, int vectors, const int* order = nullptr) {
-    const I t = tid();
+                                           int m, int vectors, const int* order = nullptr,
+                                           I base = 0) {
+    const I t = tid() - base;
     const int width = V ? V : vectors;
     const I pair = t/width, pos = 2*pair;
     if (pos >= m) return;
@@ -519,6 +522,27 @@ __device__ __forceinline__ void pair_vector(const int* ptr, const int* idx,
     const I r1 = SORTED ? (two ? I(order[pos+1]) : r) : pos+1;
     I p = ptr[pos], q = ptr[pos+1];
     const I end0 = q, end1 = two ? ptr[pos+2] : q;
+    if (LIMIT > 0 && (end0-p > LIMIT || end1-q > LIMIT)) {
+        if (end0-p <= LIMIT) {
+            float4 s = {};
+            for (I i=p; i<end0; ++i) {
+                const float4 x = b[I(idx[i])*width+h];
+                const float a = val[i];
+                s.x += a*x.x; s.y += a*x.y; s.z += a*x.z; s.w += a*x.w;
+            }
+            c[r*width+h] = s;
+        }
+        if (two && end1-q <= LIMIT) {
+            float4 u = {};
+            for (I i=q; i<end1; ++i) {
+                const float4 y = b[I(idx[i])*width+h];
+                const float d = val[i];
+                u.x += d*y.x; u.y += d*y.y; u.z += d*y.z; u.w += d*y.w;
+            }
+            c[r1*width+h] = u;
+        }
+        return;
+    }
     const I common = (end0-p < end1-q) ? end0-p : end1-q;
     float4 s = {}, u = {};
     #pragma unroll 4
@@ -546,19 +570,20 @@ __device__ __forceinline__ void pair_vector(const int* ptr, const int* idx,
 }
 
 // Shared body of compact() and compact_sorted(). order is used only when SORTED.
-template<bool SORTED>
+template<bool SORTED, int LIMIT = 0>
 __device__ __forceinline__ void compact_body(const int* ptr, const int* idx, const float* val,
                                              const float* b, float* c, int m, int k,
-                                             const int* order) {
+                                             const int* order, I base = 0) {
     if ((k&3) != 0 || ((reinterpret_cast<unsigned long long>(b) |
                         reinterpret_cast<unsigned long long>(c)) & 15ull) != 0) {
         // Scalar width or unaligned views. Keep the same pair ownership.
         const I span=(I(k)+3)/4;
-        const I t=tid(), pair=t/span, pos=2*pair, first=4*(t-pair*span);
+        const I t=tid()-base, pair=t/span, pos=2*pair, first=4*(t-pair*span);
         if (pos>=m) return;
         #pragma unroll
         for (int i=0; i<2; ++i) {
             if (pos+i>=m) return;
+            if (LIMIT > 0 && ptr[pos+i+1]-ptr[pos+i] > LIMIT) continue;
             const I r = SORTED ? I(order[pos+i]) : pos+i;
             float acc[4]={};
             for (I p=ptr[pos+i]; p<ptr[pos+i+1]; ++p) {
@@ -575,12 +600,12 @@ __device__ __forceinline__ void compact_body(const int* ptr, const int* idx, con
     const float4* x = reinterpret_cast<const float4*>(b);
     float4* y = reinterpret_cast<float4*>(c);
     switch (k) {
-        case 4:   pair_vector<1, SORTED>(ptr,idx,val,x,y,m,1,order); break;
-        case 16:  pair_vector<4, SORTED>(ptr,idx,val,x,y,m,4,order); break;
-        case 32:  pair_vector<8, SORTED>(ptr,idx,val,x,y,m,8,order); break;
-        case 64:  pair_vector<16, SORTED>(ptr,idx,val,x,y,m,16,order); break;
-        case 128: pair_vector<32, SORTED>(ptr,idx,val,x,y,m,32,order); break;
-        default:  pair_vector<0, SORTED>(ptr,idx,val,x,y,m,k/4,order);
+        case 4:   pair_vector<1, SORTED, LIMIT>(ptr,idx,val,x,y,m,1,order,base); break;
+        case 16:  pair_vector<4, SORTED, LIMIT>(ptr,idx,val,x,y,m,4,order,base); break;
+        case 32:  pair_vector<8, SORTED, LIMIT>(ptr,idx,val,x,y,m,8,order,base); break;
+        case 64:  pair_vector<16, SORTED, LIMIT>(ptr,idx,val,x,y,m,16,order,base); break;
+        case 128: pair_vector<32, SORTED, LIMIT>(ptr,idx,val,x,y,m,32,order,base); break;
+        default:  pair_vector<0, SORTED, LIMIT>(ptr,idx,val,x,y,m,k/4,order,base);
     }
 }
 
@@ -744,4 +769,182 @@ SPMM_UNION(2, 64, 4)  SPMM_UNION(2, 64, 8)  SPMM_UNION(2, 128, 4)  SPMM_UNION(2,
 #undef SPMM_VEC
 #undef SPMM_WIDE_SORTED
 #undef SPMM_UNION
+#endif
+
+// R6. Three complementary paths over a directly uploaded CSR.
+//   tail_cta    the device compacts the rows longer than LIMIT into a queue;
+//               short rows take the Compact pair mapping and skip long rows,
+//               every long row gets one CTA per 32-column tile
+//   merge4      one sub-warp merges the columns of four adjacent rows with
+//               cursors and loads each needed B row segment once
+//   sorted_vec  the vectorized wide kernel over rows in first-column order
+#if defined(__CUDACC__) || defined(__CUDACC_RTC__) || defined(SPMM_R6_EMULATOR)
+
+template<> struct Vec<1> {
+    using T = float;
+    __device__ __forceinline__ static T zero() { return 0.f; }
+    __device__ __forceinline__ static T load(const float* p, bool aligned) { return *p; }
+    __device__ __forceinline__ static T fma(T a, float w, T x) { return a + w*x; }
+    __device__ __forceinline__ static T add(T a, T b) { return a + b; }
+    __device__ __forceinline__ static void store(float* p, T v, bool aligned) { *p = v; }
+};
+
+// Rows longer than limit, in an arbitrary order: every long row is produced by
+// exactly one CTA, so the order never enters a result. count starts at zero.
+extern "C" __global__ void tail_queue(const int* ptr, int* queue, int* count, int m, int limit) {
+    for (I r = tid(); r < m; r += I(gridDim.x)*blockDim.x) {
+        if (ptr[r+1] - ptr[r] > limit) queue[atomicAdd(count, 1)] = int(r);
+    }
+}
+
+// The first long_blocks blocks loop over (long row, column tile) items: the
+// threads that own one column stride over disjoint entries, the lanes of a
+// warp that share a column reduce by a fixed shuffle tree, and the CTA sums
+// the warp partials pairwise in shared memory. The loop is block-uniform,
+// every output is written once, nothing is atomic. The other blocks run the
+// short rows with the unchanged Compact mapping.
+template<int LIMIT, int WPB>
+__global__ void tail_cta_rows(const int* __restrict__ ptr, const int* __restrict__ idx,
+                              const float* __restrict__ val, const float* __restrict__ b,
+                              float* __restrict__ c, const int* __restrict__ queue,
+                              const int* __restrict__ count, int m, int k,
+                              int short_blocks, int long_blocks) {
+    __shared__ float part[WPB][32];
+    if (I(blockIdx.x) < I(long_blocks)) {
+        const I tiles = (I(k)+31)>>5;
+        const int W = k < 32 ? k : 32;
+        const int t = threadIdx.x, lane = t & 31;
+        const I items = I(count[0])*tiles;
+        const I first_block = I(blockIdx.x);
+        for (I item = first_block; item < items; item += long_blocks) {
+            const I row = I(queue[item/tiles]);
+            const I tile = item - (item/tiles)*tiles;
+            const I col = tile*32 + lane%W;
+            const I first = ptr[row], end = ptr[row+1];
+            // Every entry is applied to every column. The threads that own one
+            // column split the row: a warp holds 32/W of them, the CTA WPB warps.
+            // When W does not divide 32 the last lanes repeat a column and
+            // hold no entries; they only join the shuffles.
+            const int groups = 32/W;
+            const int stride = groups*WPB;
+            const int u = lane/W + groups*(t>>5);
+            const bool live = lane < groups*W && col < k;
+            float a = 0.f, d = 0.f, e = 0.f, f = 0.f;
+            if (live) {
+                I p = first + u;
+                for (; p + 3*stride < end; p += 4*stride) {
+                    const float x0 = b[I(idx[p])*k+col], x1 = b[I(idx[p+stride])*k+col];
+                    const float x2 = b[I(idx[p+2*stride])*k+col], x3 = b[I(idx[p+3*stride])*k+col];
+                    a += val[p]*x0; d += val[p+stride]*x1; e += val[p+2*stride]*x2; f += val[p+3*stride]*x3;
+                }
+                for (; p < end; p += stride) a += val[p]*b[I(idx[p])*k+col];
+            }
+            float acc = (a+d)+(e+f);
+            // Every shuffle distance is a multiple of W, so lanes that own
+            // different columns never mix. Every lane joins every shuffle.
+            for (int delta = W; delta < 32; delta <<= 1) {
+                const float other = __shfl_down_sync(0xffffffffu, acc, delta);
+                if (lane + delta < 32) acc += other;
+            }
+            if (lane < W) part[t>>5][lane] = acc;
+            __syncthreads();
+            if (t < W) {
+                float s = 0.f;
+                #pragma unroll
+                for (int w = 0; w < WPB; w += 2) s += part[w][t] + part[w+1][t];
+                if (tile*32 + t < k) c[row*k + tile*32 + t] = s;
+            }
+            __syncthreads();
+        }
+        return;
+    }
+    // The long blocks lead the grid, so they start at once and overlap the
+    // short rows instead of running after them.
+    const I base = I(long_blocks)*I(blockDim.x);
+    if (k == 1) {
+        const I row = tid() - base;
+        if (row >= m || ptr[row+1]-ptr[row] > LIMIT) return;
+        float s = 0.f;
+        #pragma unroll 4
+        for (I p = ptr[row]; p < ptr[row+1]; ++p) s += val[p]*b[idx[p]];
+        c[row] = s;
+        return;
+    }
+    compact_body<false, LIMIT>(ptr, idx, val, b, c, m, k, nullptr, base);
+}
+
+// K columns, S lanes per four-row group, V consecutive floats per lane. The
+// remaining columns are slices handled by other warps of the same group.
+// All four cursors are held by every lane of the sub-warp, so the control
+// flow of the merge loop is uniform inside a sub-warp and no shuffle is
+// needed. Finished and tail rows keep a sentinel column and are never read.
+template<int K, int S, int V, int WPB>
+__global__ void merge4_rows(const int* __restrict__ ptr, const int* __restrict__ idx,
+                            const float* __restrict__ val, const float* __restrict__ b,
+                            float* __restrict__ c, int m) {
+    static_assert(S*V <= K && K % (S*V) == 0 && (S & (S-1)) == 0 && (V & (V-1)) == 0,
+                  "invalid merge4 tile");
+    constexpr int G = 32/S;
+    constexpr int SLICES = K/(S*V);
+    using F = Vec<V>;
+    using T = typename F::T;
+    const int lane = threadIdx.x & 31;
+    const I warp = I(blockIdx.x)*WPB + (threadIdx.x >> 5);
+    const I unit = warp/SLICES;
+    const int slice = int(warp - unit*SLICES);
+    const I g = unit*G + lane/S;
+    if (I(4)*g >= m) return;
+    const int base = 4*int(g), rows = (base + 4 <= m) ? 4 : int(m - base);
+    const bool aligned = ((reinterpret_cast<unsigned long long>(b) |
+                          reinterpret_cast<unsigned long long>(c)) & 15ull) == 0;
+    const I colbase = I(slice)*S*V + (lane % S)*V;
+    I pos[4], end[4];
+    int col[4];
+    float a[4];
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const bool live = i < rows;
+        pos[i] = live ? ptr[base+i] : 0;
+        end[i] = live ? ptr[base+i+1] : 0;
+        const bool has = live && pos[i] < end[i];
+        col[i] = has ? idx[pos[i]] : 2147483647;
+        a[i] = has ? val[pos[i]] : 0.f;
+    }
+    T acc[4];
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) acc[i] = F::zero();
+    for (;;) {
+        const int cc = min(min(col[0], col[1]), min(col[2], col[3]));
+        if (cc == 2147483647) break;
+        const T x = F::load(b + I(cc)*K + colbase, aligned);
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            if (col[i] == cc) {
+                acc[i] = F::fma(acc[i], a[i], x);
+                ++pos[i];
+                if (pos[i] < end[i]) { col[i] = idx[pos[i]]; a[i] = val[pos[i]]; }
+                else col[i] = 2147483647;
+            }
+        }
+    }
+    #pragma unroll
+    for (int i = 0; i < 4; ++i)
+        if (i < rows) F::store(c + I(base+i)*K + colbase, acc[i], aligned);
+}
+
+#define SPMM_VEC_SORTED(K, WPB) extern "C" __global__ void vec_sorted_##K##_##WPB(const int* ptr, const int* idx, const float* val, const float* b, float* c, int m, const int* order) { wide_rows<K, 1, WPB, false, true>(ptr, idx, val, b, c, m, order); }
+#define SPMM_TAIL(L, W) extern "C" __global__ void tail_cta_##L##_##W(const int* ptr, const int* idx, const float* val, const float* b, float* c, const int* queue, const int* count, int m, int k, int short_blocks, int long_blocks) { tail_cta_rows<L, W>(ptr, idx, val, b, c, queue, count, m, k, short_blocks, long_blocks); }
+#define SPMM_MERGE4(K, S, V, W) extern "C" __global__ void merge4_##K##_##S##_##V##_##W(const int* ptr, const int* idx, const float* val, const float* b, float* c, int m) { merge4_rows<K, S, V, W>(ptr, idx, val, b, c, m); }
+SPMM_VEC_SORTED(64, 4)  SPMM_VEC_SORTED(128, 4)
+// R6 development sweep: long-row limit 128/256/512 by four or eight warps.
+SPMM_TAIL(128, 4)  SPMM_TAIL(128, 8)  SPMM_TAIL(256, 4)  SPMM_TAIL(256, 8)
+SPMM_TAIL(512, 4)  SPMM_TAIL(512, 8)
+SPMM_MERGE4(1, 1, 1, 4)  SPMM_MERGE4(4, 4, 1, 4)  SPMM_MERGE4(16, 16, 1, 4)
+SPMM_MERGE4(32, 32, 1, 4)  SPMM_MERGE4(64, 32, 2, 4)  SPMM_MERGE4(128, 32, 4, 4)
+// R6 development comparison for the wide widths: one warp per 32-column
+// slice of a group instead of two or four consecutive floats per lane.
+SPMM_MERGE4(64, 32, 1, 4)  SPMM_MERGE4(128, 32, 1, 4)
+#undef SPMM_VEC_SORTED
+#undef SPMM_TAIL
+#undef SPMM_MERGE4
 #endif
