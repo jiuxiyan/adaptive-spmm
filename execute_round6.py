@@ -1,5 +1,6 @@
 """Run the full R6 protocol on the 4060 only. Never modify Git or upload results."""
 from pathlib import Path
+import subprocess
 import sys
 import traceback
 from execute_round2 import campaign, source_state as previous
@@ -40,6 +41,10 @@ def validate(folder,smoke=False):
 
 
 if __name__=='__main__':
+    # The input lock check needs its flag; the campaign runs its module list,
+    # which finishes the downloads and shape checks before any calibration
+    # timing, without arguments.
+    subprocess.run([sys.executable,'-m','spmm.round6_inputs','--check'],check=True)
     sys.exit(campaign(6,measured,validate,source_state,
                       ('spmm.public_data','spmm.holdout','spmm.holdout3','spmm.large_inputs',
-                       'spmm.round6_inputs','spmm.round6_public')))
+                       'spmm.round6_public')))
