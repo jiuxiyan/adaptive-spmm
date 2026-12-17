@@ -14,7 +14,7 @@ class Acceptance(unittest.TestCase):
         if not folder:
             self.skipTest('set SPMM_R5_SMOKE to a completed R5 smoke directory')
         from spmm import round5_verify as v
-        self.assertEqual(len(v.CORRUPTIONS),9)
+        self.assertEqual(len(v.CORRUPTIONS),10)  # replace_frozen_model joined in R5b
         self.assertEqual(sorted(v.acceptance(Path(folder))),sorted(name for name,_ in v.CORRUPTIONS))
 
 

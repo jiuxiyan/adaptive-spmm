@@ -402,7 +402,8 @@ CORRUPTIONS=(('delete_trial',_delete_trial),('duplicate_record',_duplicate_recor
 
 
 def acceptance(folder):
-    """Every corruption below must be rejected on a temporary copy of a smoke run."""
+    """Every corruption below must be rejected, or at least reported, on a
+    temporary copy of a smoke run."""
     validate(folder,True)
     rejected=[]
     for name,spoil in CORRUPTIONS:
@@ -415,7 +416,10 @@ def acceptance(folder):
             except (ValueError,ArithmeticError):
                 rejected.append(name)
             else:
-                invariant(not result['input_changes'],'corrupted archive accepted: '+name)
+                # Validation may also pass and report the damage instead: a
+                # changed fingerprint is listed in input_changes and makes the
+                # campaign a review case. Only a silent pass is a miss.
+                invariant(result['input_changes'],'corrupted archive accepted: '+name)
                 rejected.append(name)
     return rejected
 
