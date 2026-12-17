@@ -4,7 +4,9 @@
 
 ## 当前任务优先级
 
-前四轮 4060 记录已归档，见[第四轮复核](docs/round4-audit/README.md)。执行第五轮时请先读[第五轮任务书](ROUND5_4060.md)和[研究方案](docs/round5/protocol.md)。先用已提供的预实验检查原环境，再按任务书实现 V5、验证、完成正式运行和回传。预实验、离线重放和独立诊断不得混入正式统计。固定核目标 1.5×，调度相对同池 width_v5 目标 2×，整体对库另报。此前入口仅供复现。
+执行第六轮先读[4060 任务书](ROUND6_4060.md)和[第六轮方案](docs/round6/protocol.md)。固定核对默认库目标 1.5×，完整 V6 对同池 width_v6 的调度目标 1.3×，整体算子对默认库目标 2.0×。先扩大候选核之间的互补性，再验证计入特征开销后的调度收益。第五轮原始归档有统计解读错误，引用[第五轮纠偏](docs/round5-audit/README.md)。历史入口只供复现。
+
+当前主线有第六轮输入、选择探针、校准预实验、计分脚本和第五轮修复。4060 端按任务书继续开发三个 CUDA 路径、V6 调度器和正式入口，直至完成验证与回传。只在 40 张校准矩阵上调参，原 37 张作回归，新增 8 张合成与 2 张公开图作留出。预实验、离线重放与额外诊断均独立保存。
 
 ## 运行实验时
 
@@ -24,7 +26,9 @@ Mac 端使用 `main`，先拉取并复核 GPU 分支的代码和记录。基线�
 ```bash
 git status --short --branch
 python3 -m unittest discover -s tests -v
-python3 -m spmm.round4_verify "benchmarks/rtx4060/$RUN_ID"
+python3 -m spmm.round5_verify benchmarks/rtx4060/RTX4060_R5_20261217T024239Z-461
+python3 -m spmm.round6_design
+python3 scripts/round6_pilot.py --dry-run
 ```
 
-最后一条用于已导出的第四轮记录，先将 RUN_ID 设为实际第四轮目录名。第五轮已有输入检查和预实验入口，正式入口交付及核验见[任务书](ROUND5_4060.md)。
+正式运行接口、归档检查与结果回传见[第六轮任务书](ROUND6_4060.md)。

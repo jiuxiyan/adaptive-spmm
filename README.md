@@ -2,9 +2,32 @@
 
 面向输入特征的 GPU 稀疏矩阵与稠密矩阵乘自适应加速方法。研究同一稀疏矩阵在多次调用中，何时值得支付格式转换成本，以及算子加速能给多右端项斜投影求解带来多少收益。
 
-**第五轮 RTX 4060 实测完成。** [中文分析](benchmarks/rtx4060/RTX4060_R5_20261217T024239Z-461/analysis.md) · [原始记录](benchmarks/rtx4060/RTX4060_R5_20261217T024239Z-461/) · [研究方案（第 8 节记录开发阶段调整）](docs/round5/protocol.md)
+## 第六轮 RTX 4060 计划
 
-在 37 个矩阵、555 组多列任务中，固定 Tile、Compact、Balance 对默认 cuSPARSE 的含准备加速分别为 **1.583×、1.587×、1.509×**，95% 区间下限都低于 1.5×，新增 6 个留出矩阵上只有 1.22–1.24×。完整 V5 对同池列宽策略为 **1.045× [1.018, 1.077]**（原 465 组 1.047×，留出 90 组 1.034×），对默认库 **1.656×**，低于简单三分支规则的 0.970×。2× 的自适应目标没有达到：扩展候选池对旧十条路径只扩大 1–3%，逐组事后最优也只有 1.136×。固定 guarded 后累计 AV 为 **1.884×**，完整求解为 **1.039×**；1,944 次求解全部收敛，18 项秩压力校验 0 异常。开发阶段相对原计划的调整只用了校准数据，记录在研究方案第 8 节。
+**[4060 Agent 从这里开始](ROUND6_4060.md)** · [优化与实验方案](docs/round6/protocol.md) · [固定试验清单](spmm/round6_design.py) · [预实验](scripts/round6_pilot.py)
+
+第六轮检验两个问题。长行协作、四行列复用和排序是否在不同输入上形成互补优势？在计入抽样、扫描和选核时间后，能否按低成本特征找到这些机会？
+
+| 目标 | 基线 | 目标值 |
+|---|---|---:|
+| 固定自研路径 | 默认 cuSPARSE | 1.5× |
+| 自适应调度 | 相同候选池，仅按列宽的 width_v6 | **1.3×** |
+| 完整算子 | 默认 cuSPARSE | **2.0×** |
+
+已提供第五轮修复、40 张校准和 47 张评估输入的清单、CPU 有界抽样、GPU 预实验及独立计分。新 CUDA 路径、V6 全流程实现和正式实测由 4060 端按任务书完成。第六轮目前没有正式成绩。主范围 705 组，原 555 组另作回归统计，新增 16 次复用作为独立检验。
+
+```bash
+python3 -m spmm.round6_design
+python3 -m spmm.round6_inputs --check
+python3 -m spmm.round6_public
+python3 scripts/round6_pilot.py --dry-run
+```
+
+## 第五轮复核
+
+[纠偏结果](docs/round5-audit/README.md) · [正式归档](benchmarks/rtx4060/RTX4060_R5_20261217T024239Z-461/) · [原方案](docs/round5/protocol.md)
+
+37 张矩阵、555 组多列任务，Compact 对默认库 1.587×，Tile 1.583×，Balance 1.509×。三者的 95% 区间下限都低于 1.5×。V5 对默认库 **1.656×**，对同池列宽 **1.045×**，对简单三分支 0.970×。同池逐组最快相对列宽为 1.187×，相对 V5 为 1.136×。直传 Compact 胜 231/555，大矩阵上胜 186/195。固定 guarded 后，正式累计 AV **1.828×**，诊断轮为 1.884×，正式完整求解 1.039×。2,592 次正式求解均收敛，含多右端项 1,944 次。归档内原始说明保留历史版本，方法方向和计时来源以纠偏结果为准。
 
 **第四轮 RTX 4060 复核完成。** [详细报告](docs/round4-audit/README.md) · [离线交互页](docs/round4-audit/explorer.html) · [原始记录](benchmarks/rtx4060/RTX4060_R4_20261215T180053Z-431/)
 
@@ -22,7 +45,8 @@
 
 | 内容 | 入口 |
 |---|---|
-| 第五轮执行 | [任务书](ROUND5_4060.md) · [正式入口](execute_round5.py) · [导出](scripts/export_round5.py) · [实验组合](spmm/round5_design.py) · [输入清单](docs/round5/inputs.csv) · [预实验](scripts/round5_pilot.py) |
+| 第六轮准备 | [任务书](ROUND6_4060.md) · [合成输入](docs/round6/inputs.csv) · [公开图](docs/round6/public.csv) · [结构探针](spmm/probe_v6.py) · [计分](spmm/round6_score.py) |
+| 第五轮复现 | [任务书](ROUND5_4060.md) · [正式入口](execute_round5.py) · [导出](scripts/export_round5.py) · [实验组合](spmm/round5_design.py) · [输入清单](docs/round5/inputs.csv) · [预实验](scripts/round5_pilot.py) |
 | 第四轮复现 | [第四轮复测任务书](ROUND4_4060.md) · [Agent 协作约定](AGENTS.md) |
 | 双机同步 | [Git 分支和合并](docs/git-sync.md) · [实验归档](benchmarks/rtx4060/) |
 | 首轮协议和环境 | [首轮运行说明](START_4060.md) · [第 3–6 章实验设计](docs/protocol.md) |
