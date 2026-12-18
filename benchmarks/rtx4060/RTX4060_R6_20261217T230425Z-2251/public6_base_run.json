@@ -1,0 +1,133 @@
+{
+  "backend": "cuda",
+  "device": {
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "compute_capability": "89",
+    "device_id": 0,
+    "gpu_bytes": 8585216000,
+    "cupy": "14.2.0",
+    "driver": 12070,
+    "cuda_runtime": 12090,
+    "cusparse": 12510,
+    "cusparse_lib": "libcusparse.so.12",
+    "ge_crc": "Independent CRC only, GE-SpMM Algorithm 2, arXiv:2007.03179. No CWM.",
+    "cusparse_calls": {
+      "cusparse": "cusparseSpMM DEFAULT",
+      "cusparse2": "cusparseSpMM CSR_ALG2",
+      "spmv": "column loop cusparseSpMV DEFAULT incl. layout"
+    },
+    "dtype": "float32",
+    "layout": "C",
+    "split_max_nnz": 128,
+    "r5": {
+      "wide_segment": 16,
+      "wide_warps": 4,
+      "vec_warps": 4,
+      "union_warps": 4,
+      "wide_widths": [
+        64,
+        128
+      ],
+      "union_record_bytes": 20,
+      "direct": "three cp.asarray uploads, memGetInfo budget",
+      "union": "pinned record buffer, one memcpyAsync, memGetInfo budget"
+    },
+    "r6": {
+      "widths": [
+        1,
+        4,
+        16,
+        32,
+        64,
+        128
+      ],
+      "tail_limit": 256,
+      "tail_warps": 8,
+      "tail_blocks": 192,
+      "tail": "three cp.asarray uploads, device queue of rows longer than the limit, one launch: Compact mapping for short rows, CTA per long row and 32 columns",
+      "merge4": {
+        "warps": 4,
+        "lanes_per_group": {
+          "1": 1,
+          "4": 4,
+          "16": 16,
+          "32": 32,
+          "64": 32,
+          "128": 32
+        },
+        "floats_per_lane": {
+          "1": 1,
+          "4": 1,
+          "16": 1,
+          "32": 1,
+          "64": 2,
+          "128": 4
+        },
+        "layout": "cursor merge of four adjacent rows on the original CSR, no format"
+      },
+      "sorted_vec": "wide_rows COOP=false SORTED=true, first-column order as sorted_wide"
+    }
+  },
+  "methods": [
+    "csr",
+    "csr4",
+    "warp_row",
+    "packed_csr",
+    "packed_csr4",
+    "tile",
+    "stripe",
+    "balance",
+    "compact",
+    "packed_cusparse",
+    "direct_tile",
+    "direct_compact",
+    "sorted_tile",
+    "sorted_compact",
+    "tail_cta",
+    "merge4",
+    "cusparse",
+    "cusparse2",
+    "split",
+    "ge_crc",
+    "spmv",
+    "width_v6",
+    "budget_v6",
+    "scale_v6",
+    "scale_budget_v6",
+    "adaptive_v6",
+    "v6_no_overlap",
+    "v6_no_tail",
+    "v6_always_probe",
+    "v6_repeat",
+    "v6_no_new",
+    "v6_no_sort",
+    "width_v5",
+    "adaptive_v5",
+    "v5_fixed",
+    "simple_v5"
+  ],
+  "rounds": 9,
+  "dense_seed": "42+k",
+  "order_seed": 127,
+  "widths": [
+    1,
+    4,
+    16,
+    32
+  ],
+  "counts": [
+    1,
+    8,
+    16,
+    32
+  ],
+  "precision": "FP32",
+  "timing": "sync before + plan then N calls alternating two B buffers + sync",
+  "phase": "public6_base",
+  "public": true,
+  "event_protocol": {
+    "warmup": 8,
+    "windows": 3,
+    "calls_per_window": 16
+  }
+}

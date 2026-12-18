@@ -1,0 +1,1826 @@
+{
+  "planned": {
+    "status": "planned_only",
+    "locked_matrices": 87,
+    "targets": {
+      "fixed_vs_default": 1.5,
+      "adaptive_vs_width": 1.3,
+      "adaptive_vs_default": 2.0
+    },
+    "rounds": 9,
+    "counts": [
+      1,
+      8,
+      16,
+      32
+    ],
+    "primary_counts": [
+      1,
+      8,
+      32
+    ],
+    "event_protocol": [
+      8,
+      3,
+      16
+    ],
+    "phases": [
+      {
+        "phase": "cal_base",
+        "matrices": 4,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4"
+        ],
+        "adaptive": [],
+        "raw": 9216,
+        "events": 256
+      },
+      {
+        "phase": "cal_wide",
+        "matrices": 4,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec"
+        ],
+        "adaptive": [],
+        "raw": 6336,
+        "events": 176
+      },
+      {
+        "phase": "train_base",
+        "matrices": 8,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4"
+        ],
+        "adaptive": [],
+        "raw": 18432,
+        "events": 512
+      },
+      {
+        "phase": "train_wide",
+        "matrices": 8,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec"
+        ],
+        "adaptive": [],
+        "raw": 12672,
+        "events": 352
+      },
+      {
+        "phase": "tune_base",
+        "matrices": 8,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4"
+        ],
+        "adaptive": [],
+        "raw": 18432,
+        "events": 512
+      },
+      {
+        "phase": "tune_wide",
+        "matrices": 8,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec"
+        ],
+        "adaptive": [],
+        "raw": 12672,
+        "events": 352
+      },
+      {
+        "phase": "fit5_base",
+        "matrices": 12,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4"
+        ],
+        "adaptive": [],
+        "raw": 27648,
+        "events": 768
+      },
+      {
+        "phase": "fit5_wide",
+        "matrices": 12,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec"
+        ],
+        "adaptive": [],
+        "raw": 19008,
+        "events": 528
+      },
+      {
+        "phase": "fit6_base",
+        "matrices": 8,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4"
+        ],
+        "adaptive": [],
+        "raw": 18432,
+        "events": 512
+      },
+      {
+        "phase": "fit6_wide",
+        "matrices": 8,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec"
+        ],
+        "adaptive": [],
+        "raw": 12672,
+        "events": 352
+      },
+      {
+        "phase": "test_base",
+        "matrices": 31,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "cusparse",
+          "cusparse2",
+          "split",
+          "ge_crc",
+          "spmv",
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "adaptive": [
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "raw": 160704,
+        "events": 2604
+      },
+      {
+        "phase": "test_wide",
+        "matrices": 31,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec",
+          "cusparse",
+          "cusparse2",
+          "split",
+          "ge_crc",
+          "spmv",
+          "union2",
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "adaptive": [
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "raw": 95976,
+        "events": 1736
+      },
+      {
+        "phase": "hold5_base",
+        "matrices": 6,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "cusparse",
+          "cusparse2",
+          "split",
+          "ge_crc",
+          "spmv",
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "adaptive": [
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "raw": 31104,
+        "events": 504
+      },
+      {
+        "phase": "hold5_wide",
+        "matrices": 6,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec",
+          "cusparse",
+          "cusparse2",
+          "split",
+          "ge_crc",
+          "spmv",
+          "union2",
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "adaptive": [
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "raw": 18576,
+        "events": 336
+      },
+      {
+        "phase": "hold6_base",
+        "matrices": 8,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "cusparse",
+          "cusparse2",
+          "split",
+          "ge_crc",
+          "spmv",
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "adaptive": [
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "raw": 41472,
+        "events": 672
+      },
+      {
+        "phase": "hold6_wide",
+        "matrices": 8,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec",
+          "cusparse",
+          "cusparse2",
+          "split",
+          "ge_crc",
+          "spmv",
+          "union2",
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "adaptive": [
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "raw": 24768,
+        "events": 448
+      },
+      {
+        "phase": "public6_base",
+        "matrices": 2,
+        "widths": [
+          1,
+          4,
+          16,
+          32
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "cusparse",
+          "cusparse2",
+          "split",
+          "ge_crc",
+          "spmv",
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "adaptive": [
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "raw": 10368,
+        "events": 168
+      },
+      {
+        "phase": "public6_wide",
+        "matrices": 2,
+        "widths": [
+          64,
+          128
+        ],
+        "counts": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "methods": [
+          "csr",
+          "csr4",
+          "warp_row",
+          "packed_csr",
+          "packed_csr4",
+          "tile",
+          "stripe",
+          "balance",
+          "compact",
+          "packed_cusparse",
+          "direct_tile",
+          "direct_compact",
+          "sorted_tile",
+          "sorted_compact",
+          "tail_cta",
+          "merge4",
+          "direct_wide",
+          "packed_wide",
+          "union4",
+          "sorted_wide",
+          "direct_vec",
+          "sorted_vec",
+          "cusparse",
+          "cusparse2",
+          "split",
+          "ge_crc",
+          "spmv",
+          "union2",
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "adaptive": [
+          "width_v6",
+          "budget_v6",
+          "scale_v6",
+          "scale_budget_v6",
+          "adaptive_v6",
+          "v6_no_overlap",
+          "v6_no_tail",
+          "v6_always_probe",
+          "v6_repeat",
+          "v6_no_new",
+          "v6_no_sort",
+          "width_v5",
+          "adaptive_v5",
+          "v5_fixed",
+          "simple_v5"
+        ],
+        "raw": 6192,
+        "events": 112
+      }
+    ],
+    "totals": {
+      "calibration": {
+        "matrices": 40,
+        "raw": 155520,
+        "events": 4320
+      },
+      "regression": {
+        "matrices": 37,
+        "raw": 306360,
+        "events": 5180,
+        "primary": 555,
+        "reuse16": 185,
+        "single": 148
+      },
+      "hold6": {
+        "matrices": 8,
+        "raw": 66240,
+        "events": 1120,
+        "primary": 120,
+        "reuse16": 40,
+        "single": 32
+      },
+      "public6": {
+        "matrices": 2,
+        "raw": 16560,
+        "events": 280,
+        "primary": 30,
+        "reuse16": 10,
+        "single": 8
+      },
+      "evaluation": {
+        "matrices": 47,
+        "raw": 389160,
+        "events": 6580,
+        "primary": 705,
+        "reuse16": 235,
+        "single": 188
+      }
+    },
+    "calibration_units": [
+      [
+        "fit5_local512",
+        "fit5_scatter512"
+      ],
+      [
+        "fit5_local1m",
+        "fit5_scatter1m"
+      ],
+      [
+        "fit6_local_disjoint",
+        "fit6_local_shared",
+        "fit6_scatter_disjoint",
+        "fit6_scatter_shared"
+      ],
+      [
+        "fit6_tail_disjoint",
+        "fit6_tail_shared"
+      ],
+      [
+        "fit6_block_local",
+        "fit6_block_scatter"
+      ],
+      [
+        "cal_clumps"
+      ],
+      [
+        "cal_hubs"
+      ],
+      [
+        "cal_random"
+      ],
+      [
+        "cal_tiny"
+      ],
+      [
+        "fit5_extreme512"
+      ],
+      [
+        "fit5_extreme768"
+      ],
+      [
+        "fit5_graph1m"
+      ],
+      [
+        "fit5_graph640"
+      ],
+      [
+        "fit5_pair256"
+      ],
+      [
+        "fit5_pair640"
+      ],
+      [
+        "fit5_tail1m"
+      ],
+      [
+        "fit5_tail512"
+      ],
+      [
+        "fit_block"
+      ],
+      [
+        "fit_local"
+      ],
+      [
+        "fit_short"
+      ],
+      [
+        "fit_small"
+      ],
+      [
+        "fit_small_block"
+      ],
+      [
+        "fit_sparse"
+      ],
+      [
+        "fit_tail"
+      ],
+      [
+        "fit_wide"
+      ],
+      [
+        "tune_band"
+      ],
+      [
+        "tune_cluster"
+      ],
+      [
+        "tune_fan"
+      ],
+      [
+        "tune_graph"
+      ],
+      [
+        "tune_hubs"
+      ],
+      [
+        "tune_mixed"
+      ],
+      [
+        "tune_ultra"
+      ],
+      [
+        "tune_wide"
+      ]
+    ],
+    "test_units": [
+      [
+        "hold6_local_disjoint",
+        "hold6_local_shared",
+        "hold6_scatter_disjoint",
+        "hold6_scatter_shared"
+      ],
+      [
+        "hold6_hubs_disjoint",
+        "hold6_hubs_shared"
+      ],
+      [
+        "hold6_block_local",
+        "hold6_block_scatter"
+      ],
+      [
+        "1138_bus"
+      ],
+      [
+        "af23560"
+      ],
+      [
+        "amazon0312"
+      ],
+      [
+        "bar"
+      ],
+      [
+        "bcsstk14"
+      ],
+      [
+        "bcsstk16"
+      ],
+      [
+        "bcsstk17"
+      ],
+      [
+        "bcsstk18"
+      ],
+      [
+        "block256k"
+      ],
+      [
+        "ca-GrQc"
+      ],
+      [
+        "carex20"
+      ],
+      [
+        "com-youtube"
+      ],
+      [
+        "cora"
+      ],
+      [
+        "coupled4"
+      ],
+      [
+        "cube8"
+      ],
+      [
+        "email-enron"
+      ],
+      [
+        "fanout8192"
+      ],
+      [
+        "hold5_hubs"
+      ],
+      [
+        "hold5_mixed"
+      ],
+      [
+        "hold5_overlap"
+      ],
+      [
+        "hold5_rect"
+      ],
+      [
+        "hold5_stencil"
+      ],
+      [
+        "hold5_twotail"
+      ],
+      [
+        "illc1850"
+      ],
+      [
+        "interp6"
+      ],
+      [
+        "lastfm_asia"
+      ],
+      [
+        "local_dg"
+      ],
+      [
+        "poisson1m"
+      ],
+      [
+        "rect_mixed"
+      ],
+      [
+        "roadNet-PA"
+      ],
+      [
+        "sherman3"
+      ],
+      [
+        "sherman5"
+      ],
+      [
+        "stencil19"
+      ],
+      [
+        "tail512k"
+      ],
+      [
+        "upwind"
+      ],
+      [
+        "web-Google-in"
+      ],
+      [
+        "web-NotreDame"
+      ],
+      [
+        "web-Stanford"
+      ],
+      [
+        "zipf"
+      ]
+    ],
+    "systems": [
+      "screened_upwind",
+      "coupled4",
+      "shifted_bcsstk17",
+      "sherman3",
+      "screened_upwind_448",
+      "solve5_irregular"
+    ],
+    "rhs": [
+      1,
+      4,
+      16,
+      32
+    ],
+    "solvers": [
+      "cusparse:svd",
+      "cusparse:hybrid",
+      "cusparse:guarded",
+      "adaptive_v5:svd",
+      "adaptive_v5:hybrid",
+      "adaptive_v5:guarded",
+      "v5_fixed:svd",
+      "v5_fixed:hybrid",
+      "v5_fixed:guarded",
+      "width_v6:svd",
+      "width_v6:hybrid",
+      "width_v6:guarded",
+      "scale_budget_v6:svd",
+      "scale_budget_v6:hybrid",
+      "scale_budget_v6:guarded",
+      "adaptive_v6:svd",
+      "adaptive_v6:hybrid",
+      "adaptive_v6:guarded"
+    ],
+    "solver_raw": 3888,
+    "solver_diagnostics": 1296,
+    "single_step": 45,
+    "rank_stress": 18
+  },
+  "smoke": false,
+  "rounds": 9,
+  "rectangles": [
+    {
+      "phase": "cal",
+      "block": "base",
+      "names": [
+        "cal_tiny",
+        "cal_random",
+        "cal_hubs",
+        "cal_clumps"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "cal",
+      "block": "wide",
+      "names": [
+        "cal_tiny",
+        "cal_random",
+        "cal_hubs",
+        "cal_clumps"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "train",
+      "block": "base",
+      "names": [
+        "fit_small",
+        "fit_small_block",
+        "fit_short",
+        "fit_wide",
+        "fit_local",
+        "fit_sparse",
+        "fit_block",
+        "fit_tail"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "train",
+      "block": "wide",
+      "names": [
+        "fit_small",
+        "fit_small_block",
+        "fit_short",
+        "fit_wide",
+        "fit_local",
+        "fit_sparse",
+        "fit_block",
+        "fit_tail"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "tune",
+      "block": "base",
+      "names": [
+        "tune_hubs",
+        "tune_ultra",
+        "tune_band",
+        "tune_graph",
+        "tune_cluster",
+        "tune_mixed",
+        "tune_fan",
+        "tune_wide"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "tune",
+      "block": "wide",
+      "names": [
+        "tune_hubs",
+        "tune_ultra",
+        "tune_band",
+        "tune_graph",
+        "tune_cluster",
+        "tune_mixed",
+        "tune_fan",
+        "tune_wide"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "fit5",
+      "block": "base",
+      "names": [
+        "fit5_local512",
+        "fit5_scatter512",
+        "fit5_local1m",
+        "fit5_scatter1m",
+        "fit5_pair256",
+        "fit5_pair640",
+        "fit5_tail512",
+        "fit5_tail1m",
+        "fit5_extreme512",
+        "fit5_extreme768",
+        "fit5_graph640",
+        "fit5_graph1m"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "fit5",
+      "block": "wide",
+      "names": [
+        "fit5_local512",
+        "fit5_scatter512",
+        "fit5_local1m",
+        "fit5_scatter1m",
+        "fit5_pair256",
+        "fit5_pair640",
+        "fit5_tail512",
+        "fit5_tail1m",
+        "fit5_extreme512",
+        "fit5_extreme768",
+        "fit5_graph640",
+        "fit5_graph1m"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "fit6",
+      "block": "base",
+      "names": [
+        "fit6_local_disjoint",
+        "fit6_local_shared",
+        "fit6_scatter_disjoint",
+        "fit6_scatter_shared",
+        "fit6_tail_disjoint",
+        "fit6_tail_shared",
+        "fit6_block_local",
+        "fit6_block_scatter"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "fit6",
+      "block": "wide",
+      "names": [
+        "fit6_local_disjoint",
+        "fit6_local_shared",
+        "fit6_scatter_disjoint",
+        "fit6_scatter_shared",
+        "fit6_tail_disjoint",
+        "fit6_tail_shared",
+        "fit6_block_local",
+        "fit6_block_scatter"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "test",
+      "block": "base",
+      "names": [
+        "upwind",
+        "coupled4",
+        "zipf",
+        "bcsstk17",
+        "bcsstk14",
+        "sherman3",
+        "sherman5",
+        "1138_bus",
+        "bar",
+        "local_dg",
+        "cora",
+        "ca-GrQc",
+        "illc1850",
+        "carex20",
+        "stencil19",
+        "cube8",
+        "rect_mixed",
+        "bcsstk18",
+        "bcsstk16",
+        "lastfm_asia",
+        "interp6",
+        "fanout8192",
+        "af23560",
+        "email-enron",
+        "block256k",
+        "tail512k",
+        "poisson1m",
+        "amazon0312",
+        "web-NotreDame",
+        "web-Google-in",
+        "roadNet-PA"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "test",
+      "block": "wide",
+      "names": [
+        "upwind",
+        "coupled4",
+        "zipf",
+        "bcsstk17",
+        "bcsstk14",
+        "sherman3",
+        "sherman5",
+        "1138_bus",
+        "bar",
+        "local_dg",
+        "cora",
+        "ca-GrQc",
+        "illc1850",
+        "carex20",
+        "stencil19",
+        "cube8",
+        "rect_mixed",
+        "bcsstk18",
+        "bcsstk16",
+        "lastfm_asia",
+        "interp6",
+        "fanout8192",
+        "af23560",
+        "email-enron",
+        "block256k",
+        "tail512k",
+        "poisson1m",
+        "amazon0312",
+        "web-NotreDame",
+        "web-Google-in",
+        "roadNet-PA"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "hold5",
+      "block": "base",
+      "names": [
+        "hold5_rect",
+        "hold5_overlap",
+        "hold5_mixed",
+        "hold5_twotail",
+        "hold5_hubs",
+        "hold5_stencil"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "hold5",
+      "block": "wide",
+      "names": [
+        "hold5_rect",
+        "hold5_overlap",
+        "hold5_mixed",
+        "hold5_twotail",
+        "hold5_hubs",
+        "hold5_stencil"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "hold6",
+      "block": "base",
+      "names": [
+        "hold6_local_disjoint",
+        "hold6_local_shared",
+        "hold6_scatter_disjoint",
+        "hold6_scatter_shared",
+        "hold6_hubs_disjoint",
+        "hold6_hubs_shared",
+        "hold6_block_local",
+        "hold6_block_scatter"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "hold6",
+      "block": "wide",
+      "names": [
+        "hold6_local_disjoint",
+        "hold6_local_shared",
+        "hold6_scatter_disjoint",
+        "hold6_scatter_shared",
+        "hold6_hubs_disjoint",
+        "hold6_hubs_shared",
+        "hold6_block_local",
+        "hold6_block_scatter"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "public6",
+      "block": "base",
+      "names": [
+        "web-Stanford",
+        "com-youtube"
+      ],
+      "widths": [
+        1,
+        4,
+        16,
+        32
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    },
+    {
+      "phase": "public6",
+      "block": "wide",
+      "names": [
+        "web-Stanford",
+        "com-youtube"
+      ],
+      "widths": [
+        64,
+        128
+      ],
+      "counts": [
+        1,
+        8,
+        16,
+        32
+      ]
+    }
+  ]
+}

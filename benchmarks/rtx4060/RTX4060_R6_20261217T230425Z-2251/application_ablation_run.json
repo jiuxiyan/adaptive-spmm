@@ -1,0 +1,107 @@
+{
+  "backend": "cuda",
+  "device": {
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "compute_capability": "89",
+    "device_id": 0,
+    "gpu_bytes": 8585216000,
+    "cupy": "14.2.0",
+    "driver": 12070,
+    "cuda_runtime": 12090,
+    "cusparse": 12510,
+    "cusparse_lib": "libcusparse.so.12",
+    "ge_crc": "Independent CRC only, GE-SpMM Algorithm 2, arXiv:2007.03179. No CWM.",
+    "cusparse_calls": {
+      "cusparse": "cusparseSpMM DEFAULT",
+      "cusparse2": "cusparseSpMM CSR_ALG2",
+      "spmv": "column loop cusparseSpMV DEFAULT incl. layout"
+    },
+    "dtype": "float32",
+    "layout": "C",
+    "split_max_nnz": 128,
+    "r5": {
+      "wide_segment": 16,
+      "wide_warps": 4,
+      "vec_warps": 4,
+      "union_warps": 4,
+      "wide_widths": [
+        64,
+        128
+      ],
+      "union_record_bytes": 20,
+      "direct": "three cp.asarray uploads, memGetInfo budget",
+      "union": "pinned record buffer, one memcpyAsync, memGetInfo budget"
+    },
+    "r6": {
+      "widths": [
+        1,
+        4,
+        16,
+        32,
+        64,
+        128
+      ],
+      "tail_limit": 256,
+      "tail_warps": 8,
+      "tail_blocks": 192,
+      "tail": "three cp.asarray uploads, device queue of rows longer than the limit, one launch: Compact mapping for short rows, CTA per long row and 32 columns",
+      "merge4": {
+        "warps": 4,
+        "lanes_per_group": {
+          "1": 1,
+          "4": 4,
+          "16": 16,
+          "32": 32,
+          "64": 32,
+          "128": 32
+        },
+        "floats_per_lane": {
+          "1": 1,
+          "4": 1,
+          "16": 1,
+          "32": 1,
+          "64": 2,
+          "128": 4
+        },
+        "layout": "cursor merge of four adjacent rows on the original CSR, no format"
+      },
+      "sorted_vec": "wide_rows COOP=false SORTED=true, first-column order as sorted_wide"
+    }
+  },
+  "systems": [
+    "screened_upwind",
+    "coupled4",
+    "shifted_bcsstk17",
+    "sherman3",
+    "screened_upwind_448",
+    "solve5_irregular"
+  ],
+  "rhs": [
+    4,
+    16,
+    32
+  ],
+  "configs": [
+    "baseline",
+    "device_residual",
+    "fused_update",
+    "both"
+  ],
+  "rounds": 9,
+  "method": "adaptive_v6:guarded",
+  "tol": 1e-05,
+  "maxiter": 160,
+  "refresh": 12,
+  "reuse_hint": {
+    "jacobi": 16,
+    "ilu": 1
+  },
+  "ilu_params": [
+    1e-09,
+    20
+  ],
+  "seed": "103+rhs",
+  "order_seed": 4060,
+  "formal": false,
+  "note": "Additional timings of the application switches. Not part of the formal solver table. device_checks and host_fallbacks count the true-residual evaluations of the run."
+}

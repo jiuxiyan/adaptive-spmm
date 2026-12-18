@@ -1,0 +1,29 @@
+{
+  "summary": {
+    "D0": {
+      "cells": 785,
+      "online_ms": 0.0011929987522307783,
+      "online_p90_ms": 0.002359000063734129,
+      "assumed_ms": 0.004829838103644019
+    },
+    "DP": {
+      "cells": 83,
+      "online_ms": 0.05393900028138887,
+      "online_p90_ms": 0.15834360019653104,
+      "assumed_ms": 0.02198332929593932
+    },
+    "DT": {
+      "cells": 46,
+      "online_ms": 0.3016874998138519,
+      "online_p90_ms": 0.6799154998589074,
+      "assumed_ms": 0.31478327967641206
+    },
+    "DPT": {
+      "cells": 46,
+      "online_ms": 0.39439500051230425,
+      "online_p90_ms": 0.81967749974865,
+      "assumed_ms": 0.342043599679791
+    }
+  },
+  "note": "Truly online decisions on calibration inputs with the frozen table, one timer per cell."
+}
