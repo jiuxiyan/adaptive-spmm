@@ -1,6 +1,7 @@
 """R6 evidence tables and the Chinese summary of one campaign.
 
-Nothing here selects or tunes anything. The tables come from the raw and
+The global fixed reference and the ablations come from round6_score.
+No policy is tuned here. The tables come from the raw and
 median records of the run, from the frozen tables replayed on the exported
 features, and from round6_score for the primary endpoints.
 """
@@ -140,16 +141,24 @@ def _tail(r):
 
 
 def _tags(meta,matrix,k,n):
+    """Only stratify the primary workload. Keep the other two scopes separate."""
+    scope=design.scope(k,n)
+    if scope!='primary':
+        return [scope]
     r=meta[matrix]
-    return [design.scope(k,n),f'k={k}',f'N={n}','source='+r['phase'],f"scale={d6.scale(int(r['rows']))}",
+    cohort='regression' if r['phase'] in design.REGRESSION else r['phase']
+    return [scope,cohort,f'k={k}',f'N={n}','source='+r['phase'],f"scale={d6.scale(int(r['rows']))}",
             'tail' if _tail(r) else 'no_tail','overlap' if float(r['probe_overlap'])>=1.25 else 'no_overlap',
             'million_rows' if int(r['rows'])>=1000000 else 'under_million']
 
 
-def operators(folder,smoke):
+def operators(folder,smoke,fixed=None,test_best=None):
     """Every schedule against its references on all cells, by scope and by
     stratum, with the unit bootstrap of round6_score and the trial facts of
     _detail, plus the two largest gains removed from the primary cells."""
+    if not smoke and fixed is None:
+        refs=score.score(folder)['fixed']
+        fixed,test_best=refs['selected'],refs['test_best']
     meta,values=_load(folder,smoke)
     trials=_trials(folder,smoke)
     units={m:i for i,g in enumerate(design.test_units()) for m in g if m in meta}
@@ -177,13 +186,17 @@ def operators(folder,smoke):
     pairs+=[(W,V),(C,V),(C,W),(W,'scale_budget_v6'),('scale_budget_v6',V),('adaptive_v5',V),('v5_fixed',V)]
     pairs+=[(m,V) for m in design.SCHEDULES if m not in (V,)]
     pairs+=[(W,m) for m in design.SCHEDULES if m not in (W,)]
+    if fixed:
+        pairs+=[(fixed,m) for m in (*d6.FREE,V)]
+    if test_best:
+        pairs.append((test_best,V))
     rows=[]
     for tag in sorted(cells):
         for base,cand in dict.fromkeys(pairs):
             row=paired(tag,base,cand)
             if row:
                 rows.append(dict(scope=tag,baseline=base,candidate=cand,**row))
-    for base in (W,C):
+    for base in ((fixed,W,C) if fixed else (W,C)):
         row=paired('primary',base,V,drop=2)
         if row:
             rows.append(dict(scope='primary_without_two_largest_gains',baseline=base,candidate=V,**row))
@@ -442,7 +455,7 @@ def timing(folder):
     return rows
 
 
-def amortization(ops,status):
+def amortization(ops,status,fixed=None):
     """Building the tables against what they save (protocol 6): calibration
     and fitting time, and the net saving of adaptive_v6 over the primary
     cells, with the number of such workloads that repays the tables."""
@@ -451,7 +464,7 @@ def amortization(ops,status):
           dict(item='fit',seconds=fit,saved_ms='',workloads_to_amortize=''),
           dict(item='nested_replay',seconds=status.get('nested_seconds') or '',saved_ms='',workloads_to_amortize='')]
     for r in ops:
-        if r['scope']=='primary' and r['candidate']==V and r['baseline'] in (W,C,'scale_budget_v6'):
+        if r['scope']=='primary' and r['candidate']==V and r['baseline'] in (fixed,W,C,'scale_budget_v6'):
             rows.append(dict(item=f'{V} over {r["baseline"]}',seconds='',saved_ms=r['saved_ms'],
                              workloads_to_amortize=(cal+fit)*1000/r['saved_ms'] if r['saved_ms']>0 else ''))
     return rows
@@ -491,10 +504,13 @@ def controlled(folder,smoke):
 
 def summarize(folder,smoke=False,tables=None):
     folder=Path(folder)
+    endpoints=None if smoke else score.score(folder)
+    fixed=endpoints['fixed']['selected'] if endpoints else None
+    test_best=endpoints['fixed']['test_best'] if endpoints else None
     if tables is None:
         tables,_=p.plans(folder,smoke,replay=False)
     status=json.loads((folder/'routes.json').read_text())
-    ops=_table(operators(folder,smoke))
+    ops=_table(operators(folder,smoke,fixed,test_best))
     write_rows(folder/'round6_operators.csv',ops)
     write_rows(folder/'decision_costs.csv',_table(decisions(folder,smoke)))
     write_rows(folder/'round6_device.csv',device(folder))
@@ -519,11 +535,9 @@ def summarize(folder,smoke=False,tables=None):
     hide=masked(records,tables,smoke)
     write_rows(folder/'feature_masking.csv',hide or [dict(schedule='',mask='',cells='',switched='',time_ratio='',
                                                          net_ratio='')])
-    amort=amortization(ops,status)
+    amort=amortization(ops,status,fixed)
     write_rows(folder/'amortization.csv',amort)
-    endpoints=None
     if not smoke:
-        endpoints=score.score(folder)
         write_rows(folder/'round6_endpoints.csv',[
             dict(scope=label,**{k:v for k,v in c.items() if k not in ('goal','verdict')},goal=c.get('goal',''),
                  verdict=c.get('verdict','')) for label,part in endpoints['scopes'].items() for c in part['comparisons']])
@@ -540,19 +554,49 @@ def _text(folder,ops,endpoints,solve,failed,smoke,extra):
     fit=status.get('fit_seconds')
     lines+=['## 调度器', '',
             f"- 参数：lam={status['adaptive_v6']['lam']}，kappa={status['adaptive_v6']['kappa']}，tau={status['adaptive_v6']['tau']}",
-            '- 读取特征的单元（规模,k,N → 模式）：'+', '.join(f'{k}→{v}' for k,v in sorted(status['gates']['adaptive_v6'].items()) if v!='D0'),
+            '- 读取特征的单元（规模档、k、复用档索引 → 模式，索引 0、1、2、3 对应 N=1、8、16、32）：'+', '.join(f'{k}→{v}' for k,v in sorted(status['gates']['adaptive_v6'].items()) if v!='D0'),
             f"- 外层整组留一回放（校准）：{json.dumps(status.get('nested'),ensure_ascii=False)}",
             f"- 用时：校准 {status['calibration_wall_seconds']:.0f} s，建表 "+('-' if fit is None else f'{fit:.0f} s'),'']
+    fixed=None
     if endpoints:
+        fixed=endpoints['fixed']['selected']
+        test_best=endpoints['fixed']['test_best']
+        primary=endpoints['scopes']['primary']
+        sensitivity=next(r for r in primary['comparisons'] if r['baseline']==test_best and r['candidate']==V)
+        space=primary['offline']
+        selection=('原归档未提前登记这项比较，本表按新口径回算。'
+                   if endpoints['fixed']['status']=='retrospective'
+                   else '评估前在 design.json 记录了固定核和消融规则。')
         lines+=['## 三个目标（主复用档 N=1、8、32，多列）','',
-                '| 目标 | 对照 → 候选 | 加速比 | 95% 区间 | 下限判定 |','|---|---|---:|---|---|']
+                f"调度主对照为 {fixed}。在 40 个校准矩阵的 600 组主任务中，按九轮中位总时间的几何平均选出一个全宽自研核，所有评估组共用。{selection}",'',
+                '| 指标 | 目标 | 对照 → 候选 | 加速比 | 95% 区间 | 下限判定 |','|---|---:|---|---:|---|---|']
         for c in endpoints['scopes']['primary']['comparisons']:
             if c.get('goal'):
-                lines.append(f"| {c['goal']} | {c['baseline']} → {c['candidate']} | {c['speedup']:.3f} | "
+                lines.append(f"| {c['goal']} | {endpoints['targets'][c['goal']]:.1f}× | "
+                             f"{c['baseline']} → {c['candidate']} | {c['speedup']:.3f} | "
                              f"[{c['lower']:.3f}, {c['upper']:.3f}] | {c['verdict']} |")
-        lines+=['',f"覆盖：{endpoints['scopes']['primary']['expected']} 个单元；目标 {endpoints['targets']}",'']
+        lines+=['',f"主表覆盖 {endpoints['scopes']['primary']['expected']} 组。"
+                f"在评估集上事后选择的全局最优固定自研核为 {test_best}，"
+                f"V6 相对它为 {sensitivity['speedup']:.3f}×，仅作敏感性分析。",'',
+                f"相对 {fixed}，同样本逐组最快为 {space['global_fixed_best']:.3f}×，"
+                f"三折留出计时为 {space['global_fixed_crossfit']:.3f}×。两者均未计入在线决策开销。",'',
+                '## 调度消融（主表范围）','',
+                'scale_only 仅看行数档，reuse_only 仅看复用次数，scale_reuse_only 看两者。'
+                'width_v6 仅使用列宽，scale_v6 使用规模和列宽，budget_v6 使用列宽和复用次数，'
+                'scale_budget_v6 同时使用三项。在线计时包含调度开销，离线回放只取所选固定路径的含准备时间。','']
+        for mode,title in (('online','在线实测'),('replay','离线回放')):
+            lines+=[f'### {title}','',
+                    f'| 策略 | {fixed} ÷ 策略 | 95% 区间 | 胜场 / 组数 | ≥1.3× 组数 | 默认库 ÷ 策略 |',
+                    '|---|---:|---|---:|---:|---:|']
+            for r in endpoints['ablations']:
+                if r['mode']==mode:
+                    lines.append(f"| {r['policy']} | {r['speedup']:.3f} | [{r['lower']:.3f}, {r['upper']:.3f}] | "
+                                 f"{r['wins']} / {r['matched']} | {r['ge13']} | {r['vs_default']:.3f} |")
+            lines.append('')
+    rounds=p.SMOKE['rounds'] if smoke else p.ROUNDS
     lines+=['## 分层加速比（对照 ÷ 候选，几何平均）','',
-            '| 范围 | 对照 → 候选 | 加速比 | 下限 | 上限 | 组数 | 7/9 轮获胜组 | 最差组 | 最大损失 ms |',
+            '按来源、规模、结构、列宽和复用次数划分主组合。单列归入 single，多列复用 16 次归入 reuse16。','',
+            f'| 范围 | 对照 → 候选 | 加速比 | 下限 | 上限 | 组数 | 至少 {int(np.ceil(.7*rounds))}/{rounds} 轮获胜组 | 最差组 | 最大损失 ms |',
             '|---|---|---:|---:|---:|---:|---:|---|---:|']
     key={(W,V),(C,V),(C,W),(W,'scale_budget_v6'),('scale_budget_v6',V),(V,'v6_repeat'),(V,'v6_always_probe'),
          ('adaptive_v5',V),('v5_fixed',V),(W,'adaptive_v5'),(W,'v5_fixed'),('simple_v5',V)}
@@ -560,7 +604,7 @@ def _text(folder,ops,endpoints,solve,failed,smoke,extra):
     for r in ops:
         pair=(r['baseline'],r['candidate'])
         if (r['scope'] in scopes and (pair in key or r['scope']=='primary' and r['candidate']==V)) \
-                or (r['baseline'] in (W,C) and r['candidate']==V):
+                or (r['baseline'] in (fixed,W,C) and r['candidate']==V):
             lines.append(f"| {r['scope']} | {r['baseline']} → {r['candidate']} | {r['speedup']:.3f} | {r['lower']:.3f} | "
                          f"{r['upper']:.3f} | {r['matched']} | {r['wins_7of9']} | {r['worst']:.3f}（{r['worst_cell']}） | "
                          f"{r['max_loss_ms']:.3f} |")
@@ -600,7 +644,7 @@ def _text(folder,ops,endpoints,solve,failed,smoke,extra):
     for r in read(folder/'decision_costs.csv'):
         if r['kind']=='cost':
             lines.append(f"| {r['label']} | {r['cells']} | {float(r['online_ms']):.4f} | {float(r['online_p90_ms']):.4f} | {float(r['assumed_ms']):.4f} |")
-    lines+=['','## 切换四类（相对列宽路径与相对规模默认分别统计）','',
+    lines+=['','## 切换四类（含单列与复用 16 次，相对列宽和规模默认路径分别统计）','',
             '| 策略 | 参照 | 组数 | 未扫同路 | 未扫换路 | 已扫同路 | 已扫换路 |','|---|---|---:|---:|---:|---:|---:|']
     for r in read(folder/'decision_costs.csv'):
         if r['kind']=='classes':
@@ -622,7 +666,7 @@ def _text(folder,ops,endpoints,solve,failed,smoke,extra):
             for m in sorted({r['method'] for r in factorial if r['phase']==phase}):
                 cell={(r['k'],r['N']):r['interaction'] for r in factorial if r['phase']==phase and r['method']==m}
                 lines.append(f"| {phase} | {m} | "+' | '.join('-' if (k,32) not in cell else f"{cell[k,32]:+.3f}" for k in widths)+' |')
-    lines+=['','## 摊销（校准与建表用时 ÷ 705 个主组合的净节省）','','| 项目 | 秒 | 净节省 ms | 需要的完整评估次数 |',
+    lines+=['','## 摊销（校准与建表用时 ÷ 主组合的净节省）','','| 项目 | 秒 | 净节省 ms | 需要的完整评估次数 |',
             '|---|---:|---:|---:|']
     for r in amort:
         s='-' if r['seconds']=='' else f"{float(r['seconds']):.1f}"
@@ -630,7 +674,7 @@ def _text(folder,ops,endpoints,solve,failed,smoke,extra):
         need='-' if r['workloads_to_amortize']=='' else f"{r['workloads_to_amortize']:.1f}"
         lines.append(f"| {r['item']} | {s} | {saved} | {need} |")
     if not smoke:
-        lines+=['','## 校准三折候选空间（每池最优 / 该池 width_v6 路径）','',
+        lines+=['','## 校准三折候选空间诊断（含单列与复用 16 次，每池最优耗时 ÷ 该池列宽路径耗时）','',
                 '| 池 | 同样本 | 三折 | 相对旧池增益（同样本） | 相对旧池增益（三折） |','|---|---:|---:|---:|---:|']
         space=read(folder/'candidate_space.csv')
         pools=list(dict.fromkeys(r['pool'] for r in space))

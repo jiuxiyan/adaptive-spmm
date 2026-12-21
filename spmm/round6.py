@@ -236,6 +236,15 @@ def run(backend,folder,smoke=False,report=True):
     start=time.perf_counter()
     samples=[]
     seconds=calibration(backend,folder,smoke)
+    if not smoke:
+        # Freeze the experiment-wide reference and metadata-only controls
+        # before evaluation. Do not change routes.json or the timed grid.
+        from .round6_baselines import freeze
+        from .round6_score import calibration_plan
+        path=folder/'design.json'
+        spec=json.loads(path.read_text(encoding='utf8'))
+        spec['global_fixed_calibration']=freeze(calibration_plan(folder))
+        round2.dump(path,spec)
     tables,info=plans(folder,smoke)
     backend.v6_tables=tables
     backend.v5_tables={m:tables[m] for m in d6.V5}

@@ -10,7 +10,7 @@ from . import round5_design as old
 from . import round6_inputs as new
 
 # Keep the original N distribution in the target, and measure N=16 separately.
-TARGETS = {'fixed_vs_default': 1.5, 'adaptive_vs_width': 1.3, 'adaptive_vs_default': 2.0}
+TARGETS = {'fixed_vs_default': 1.5, 'adaptive_vs_global_fixed': 1.3, 'adaptive_vs_default': 2.0}
 WIDTHS = old.WIDTHS
 PRIMARY_N = old.REUSE
 COUNTS = (1, 8, 16, 32)
@@ -26,6 +26,8 @@ PUBLIC = ('web-Stanford', 'com-youtube')
 NEW_ALL = ('tail_cta', 'merge4')
 NEW_WIDE = ('direct_vec', 'sorted_vec')
 BASE = old.BASE + NEW_ALL
+# A single implementation must be legal at every width. Library paths are not in-house.
+FIXED = tuple(m for m in BASE if m != "packed_cusparse")
 WIDE = BASE + old.WIDE + NEW_WIDE
 SAME_POOL = ('width_v6', 'budget_v6', 'scale_v6', 'scale_budget_v6',
              'adaptive_v6', 'v6_no_overlap', 'v6_no_tail', 'v6_always_probe', 'v6_repeat')
