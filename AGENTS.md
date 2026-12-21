@@ -4,9 +4,9 @@
 
 ## 当前任务优先级
 
-执行第六轮先读[4060 任务书](ROUND6_4060.md)和[第六轮方案](docs/round6/protocol.md)。固定核对默认库目标 1.5×，完整 V6 对同池 width_v6 的调度目标 1.3×，整体算子对默认库目标 2.0×。先扩大候选核之间的互补性，再验证计入特征开销后的调度收益。第五轮原始归档有统计解读错误，引用[第五轮纠偏](docs/round5-audit/README.md)。历史入口只供复现。
+第六轮已回传并复核。先读[更新后的指标和分析](docs/round6-audit/README.md)、[4060 任务书](ROUND6_4060.md)和[第六轮方案](docs/round6/protocol.md)。固定 Compact 对默认库目标 1.5×，完整 V6 相对校准集全局最优固定自研核的调度目标 1.3×，整体算子对默认库目标 2.0×。仅列宽、仅规模、仅复用及其组合均归入消融，分开在线计时和离线路径回放。评估集上事后最优的单个固定核只用于敏感性分析。
 
-当前主线有第六轮输入、选择探针、校准预实验、计分脚本和第五轮修复。4060 端按任务书继续开发三个 CUDA 路径、V6 调度器和正式入口，直至完成验证与回传。只在 40 张校准矩阵上调参，原 37 张作回归，新增 8 张合成与 2 张公开图作留出。预实验、离线重放与额外诊断均独立保存。
+40 个校准矩阵用于选核。37 个原评估矩阵作回归，8 个新合成与 2 个新公开矩阵作留出。历史归档不覆盖，复算表放在归档外。复现第五轮时引用[第五轮纠偏](docs/round5-audit/README.md)。
 
 ## 运行实验时
 
@@ -28,6 +28,7 @@ git status --short --branch
 python3 -m unittest discover -s tests -v
 python3 -m spmm.round5_verify benchmarks/rtx4060/RTX4060_R5_20261217T024239Z-461
 python3 -m spmm.round6_design
+python3 -m spmm.round6_score benchmarks/rtx4060/RTX4060_R6_20261217T230425Z-2251 --out results/r6-audit
 python3 scripts/round6_pilot.py --dry-run
 ```
 
