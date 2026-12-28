@@ -56,7 +56,7 @@ def _qr_fit(xp, W, R, *, host_small=False):
     return Y, q
 
 
-def _guarded_fit(xp, W, R):
+def _guarded_fit(xp, W, R, work=None):
     """Use a small FP64 Cholesky solve only on reliably well-conditioned blocks.
 
     A rejected block returns None to retry the original tall SVD, with the
@@ -69,12 +69,19 @@ def _guarded_fit(xp, W, R):
     if q == 1:
         return _qr_fit(xp, W, R)
     # Avoid forming a second tall [W | R] matrix. Only the products cross PCIe.
-    blocks = xp.concatenate((_product(xp, W.T, W), _product(xp, W.T, R)), axis=1)
+    if work is None:
+        blocks = xp.concatenate((_product(xp, W.T, W), _product(xp, W.T, R)), axis=1)
+    else:
+        # R7: each output is contiguous. Allocate once per solve, with
+        # q == number of RHS. Preserve the two FP64 products and all guards.
+        xp.matmul(W.T, W, out=work[0])
+        xp.matmul(W.T, R, out=work[1])
+        blocks = work
     if xp is not np:
         blocks = xp.asnumpy(blocks)
     if not np.isfinite(blocks).all():
         return None
-    G, H = blocks[:, :q], blocks[:, q:]
+    G, H = (blocks[:, :q], blocks[:, q:]) if work is None else blocks
     G = .5 * (G + G.T)
     eig = np.linalg.eigvalsh(G)
     # ||fl(W^T W)-W^T W||_2 <= gamma_m ||W||_F^2.
@@ -107,7 +114,7 @@ def _guarded_fit(xp, W, R):
     return Y, q
 
 
-def _least_squares(xp, W, R, mode=None, stats=None):
+def _least_squares(xp, W, R, mode=None, stats=None, work=None):
     # Leave the original CPU GELSY and CUDA lstsq baselines unchanged.
     if mode not in _LS_MODES:
         raise ValueError('ls_mode must be None, svd, qr, hybrid or guarded')
@@ -118,7 +125,7 @@ def _least_squares(xp, W, R, mode=None, stats=None):
         try:
             if mode == 'guarded':
                 with np.errstate(over='raise', invalid='raise', divide='raise', under='raise'):
-                    fit = _guarded_fit(xp, W, R)
+                    fit = _guarded_fit(xp, W, R, work)
             else:
                 fit = _qr_fit(xp, W, R, host_small=mode == 'hybrid')
         except (np.linalg.LinAlgError, FloatingPointError, RuntimeError):
@@ -139,7 +146,8 @@ def _product(xp,L,H):
     return L @ H
 
 
-def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None,profile_update=False,fused=None):
+def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None,profile_update=False,
+               fused=None,work=None,inplace=False):
     """W must be the already computed A@V. No repeated multiply or inverse.
 
     fused (R6 application ablation) receives the fitted Y and applies both
@@ -150,7 +158,7 @@ def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None,profile_up
     if profile_sync is not None:
         profile_sync()
         start=clock()
-    Y,rank=_least_squares(xp,W,R,ls_mode,stats)
+    Y,rank=_least_squares(xp,W,R,ls_mode,stats,work)
     if profile_sync is not None:
         profile_sync()
         stats['ls_ms']+=ms(start)
@@ -158,7 +166,16 @@ def correction(xp,X,R,V,W,ls_mode=None,*,stats=None,profile_sync=None,profile_up
         stats['rank_last']=int(rank)
     if profile_update:
         start=clock()
-    if fused is None:
+    if inplace:
+        if xp is np:
+            X += V @ Y
+            R -= W @ Y
+        else:
+            # beta=1 keeps X,R separate. No stacked copy of [V; -W].
+            Y=xp.ascontiguousarray(Y)
+            _accumulate(xp,X,xp.ascontiguousarray(V),Y)
+            _accumulate(xp,R,xp.ascontiguousarray(W),Y,alpha=-1.)
+    elif fused is None:
         X,R=X+_product(xp,V,Y),R-_product(xp,W,Y)
     else:
         fused(Y)
@@ -215,8 +232,8 @@ def _device_csr(xp,A64):
                              shape=A64.shape)
 
 
-def _accumulate(xp,G,U,Y):
-    """One FP64 GEMM adds U@Y to G in place (cuBLAS beta=1). Row-major G
+def _accumulate(xp,G,U,Y,*,alpha=1.):
+    """One FP64 GEMM adds alpha*U@Y to G in place (cuBLAS beta=1). Row-major G
     (r x s) is the column-major matrix G^T (s x r) = Y^T U^T, with Y read as
     column-major s x q and U as column-major q x r."""
     import ctypes
@@ -226,17 +243,18 @@ def _accumulate(xp,G,U,Y):
     Y=xp.ascontiguousarray(Y)
     r,s=G.shape
     q=Y.shape[0]
+    scale=ctypes.c_double(alpha)
     one=ctypes.c_double(1.0)
     handle=xp.cuda.get_cublas_handle()
     cublas.setStream(handle,xp.cuda.get_current_stream().ptr)
-    cublas.dgemm(handle,0,0,s,r,q,ctypes.addressof(one),Y.data.ptr,s,U.data.ptr,q,
+    cublas.dgemm(handle,0,0,s,r,q,ctypes.addressof(scale),Y.data.ptr,s,U.data.ptr,q,
                  ctypes.addressof(one),G.data.ptr,s)
 
 
 def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter=160,
           reuse_hint=16,refresh=12,trace=False,ilu_params=(1.e-9,20.),
           ls_mode=None,profile_ls=False,profile_parts=False,
-          residual='host',update='separate',mirror=False):
+          residual='host',update='separate',mirror=False,reuse_gram=False,report_copies=False):
     """Repeated minimum-residual block projection. All columns share one subspace.
 
     A is immutable, canonical FP32 CSR. F is a host matrix; X0=0. Use the same
@@ -263,11 +281,18 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     update='fused' keeps X and R as the halves of one array and applies both
     updates with one GEMM. mirror (untimed, diagnostics only) also evaluates
     every device residual on the host and reports the largest difference.
+
+    R7 opt-ins: update='inplace' does separate beta=1 FP64 GEMMs on CUDA.
+    reuse_gram packs guarded products in a workspace owned by this solve.
+    Both options leave the rank tests and tall-SVD fallback unchanged.
+    report_copies adds the number of full X transfers, excluding ILU vectors.
     """
     if ls_mode not in _LS_MODES:
         raise ValueError('ls_mode must be None, svd, qr, hybrid or guarded')
-    if residual not in ('host','device') or update not in ('separate','fused'):
-        raise ValueError('residual must be host or device, update separate or fused')
+    if residual not in ('host','device') or update not in ('separate','fused','inplace'):
+        raise ValueError('residual must be host or device, update separate, fused or inplace')
+    if reuse_gram and ls_mode!='guarded':
+        raise ValueError('reuse_gram requires guarded least squares')
     if (A.shape[0]!=A.shape[1] or F.ndim!=2 or F.shape[0]!=A.shape[0] or
             F.shape[1]<1 or tol<=0 or maxiter<1 or refresh<1 or not np.isfinite(F).all()):
         raise ValueError('invalid system or stopping rule')
@@ -282,6 +307,8 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
     A64d=_device_csr(xp,A64) if on_device else None
     Fd=xp.asarray(F)
     fused=update=='fused' and xp is not np
+    inplace=update=='inplace'
+    work=xp.empty((2,s,s),dtype=xp.float64) if reuse_gram and s>1 else None
     if fused:
         # G = [X; R]: both halves stay contiguous row blocks.
         G=xp.zeros((2*m,s),dtype=xp.float64)
@@ -290,7 +317,8 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
         U=xp.empty((2*m,s),dtype=xp.float64)
         apply_fused=lambda Y:_accumulate(xp,G,U,xp.asarray(Y,dtype=xp.float64))
     else:
-        R=Fd
+        # Fd must stay immutable for all later true residual checks.
+        R=Fd.copy() if inplace else Fd
         X=xp.zeros_like(R)
     denom=_col_norm(np,F)
     denom[denom==0]=1.
@@ -313,7 +341,8 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
             stats['pc_ms']=0.
             stats['update_ms']=0.
     errors=_col_norm(np,F)/denom
-    x_host=np.zeros_like(F)
+    x_host=np.zeros_like(F) if errors.max()<=tol else None
+    x_copies=0
     device_checks=0;host_fallbacks=0;fallback_ms=0.;mirror_max=0.
     if errors.max()>tol:
         for step in range(1,maxiter+1):
@@ -335,7 +364,10 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
                 xp.multiply(W,-1.,out=U[m:],casting='unsafe')
             X,R,rank=correction(xp,X,R,V,W,ls_mode,stats=stats,
                                  profile_sync=backend.sync if profile_ls else None,
-                                 profile_update=parts,fused=apply_fused if fused else None)
+                                 profile_update=parts,fused=apply_fused if fused else None,
+                                 work=work,inplace=inplace)
+            # Never reuse a host solution from an earlier refresh.
+            x_host=None
             steps=step
             min_rank=min(min_rank,int(rank))
             estimate=float(xp.max(_col_norm(xp,R)/scale))
@@ -350,17 +382,28 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
                     peak=float(xp.max(errors))
                     device_checks+=1
                     if mirror:
-                        checked=F-A64@backend.host(X)
-                        mirror_max=max(mirror_max,float(np.abs(checked-backend.host(true)).max()/
-                                                         max(float(np.abs(F).max()),1e-300)))
+                        x_host=backend.host(X)
+                        x_copies+=1
+                        checked=F-A64@x_host
+                        difference=float(np.abs(checked-backend.host(true)).max()/
+                                         max(float(np.abs(F).max()),1e-300))
+                        if not np.isfinite(difference):
+                            raise ArithmeticError('non-finite residual mirror')
+                        mirror_max=max(mirror_max,difference)
                     # Keep the stopping decision of the host norm at its boundary.
                     if not np.isfinite(peak) or abs(peak-tol)<=1e-9*tol:
-                        checked=F-A64@backend.host(X)
+                        fallback_start=clock()
+                        if x_host is None:
+                            x_host=backend.host(X)
+                            x_copies+=1
+                            checked=F-A64@x_host
                         errors=_col_norm(np,checked)/denom
+                        fallback_ms+=ms(fallback_start)
                         true=checked
                         host_fallbacks+=1
                 else:
                     x_host=backend.host(X)
+                    x_copies+=1
                     true=F-A64@x_host
                     errors=_col_norm(np,true)/denom
                 if not np.isfinite(errors).all():
@@ -368,23 +411,27 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
                 if fused:
                     xp.copyto(G[m:],xp.asarray(true))
                 else:
-                    R=xp.asarray(true)
+                    R=xp.ascontiguousarray(true) if inplace else xp.asarray(true)
                 backend.sync()
                 checks+=ms(tick)
             if trace:
                 hist.append([step,estimate,float(errors.max()) if measure else None])
             if measure and (errors.max()<=tol or rank==0):
                 break
-    if on_device or fused:
-        # The caller receives the final host solution.
+    # A final host check, mirror or fallback already returned this exact X.
+    # Keep the device-only final transfer inside the measured time.
+    if x_host is None:
         x_host=backend.host(X)
+        x_copies+=1
     backend.sync()
     total=ms(start)
     extra={}
-    if on_device:
+    if on_device or report_copies:
         extra=dict(device_checks=device_checks,host_fallbacks=host_fallbacks,fallback_ms=fallback_ms)
         if mirror:
             extra['mirror_max_diff']=mirror_max
+    if report_copies:
+        extra['solution_copies']=x_copies
     return x_host,dict(chosen=choice,calls=calls,steps=steps,rank_min=min_rank,
                        prepare_ms=prep,av_ms=av,verify_ms=checks,total_ms=total,
                        residual=float(errors.max()),residuals=errors.tolist(),
