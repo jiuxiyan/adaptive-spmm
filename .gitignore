@@ -41,3 +41,12 @@ id_ed25519*
 /benchmarks/rtx4060/**/status.json
 /benchmarks/rtx4060/**/smoke/
 /benchmarks/rtx4060/**/view.html
+
+# RTX 3080 R1 machine-local outputs. Curated numerical evidence only.
+/benchmarks/rtx3080/**/console*
+/benchmarks/rtx3080/**/smoke/
+/benchmarks/rtx3080/**/environment*.txt
+/benchmarks/rtx3080/**/return.mbox
+*.bundle
+*.pack
+*.mbox
