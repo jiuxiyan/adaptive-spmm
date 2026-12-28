@@ -2,6 +2,21 @@
 
 面向输入特征的 GPU 稀疏矩阵与稠密矩阵乘自适应加速方法。研究同一稀疏矩阵在多次调用中，何时值得支付格式转换成本，以及算子加速能给多右端项斜投影求解带来多少收益。
 
+## 第七轮准备完成，待 RTX 4060 开发与实测
+
+**[4060 端任务书](ROUND7_4060.md)** · [完整优化与实验协议](docs/round7/protocol.md) · [第六轮修复清单](docs/round7/fixes.md) · [校准隔离](docs/round7/calibration.md) · [300 万行输入](docs/round7/large.md) · [斜投影求解](docs/round7/solver.md)
+
+主线已提供校准修复、真实输入锁、校准预实验、在线查表、独立计分和求解优化开关。4060 端按任务书实现四条 CUDA 新路径、完整 V7 调度与正式采集验证。计划 48 个校准矩阵、55 个评估矩阵，主范围 819 组。原 705 组回归和 114 组未见输入分别报告。两例真实超大矩阵为 2,999,349 行和 3,148,440 行，128 列另测。完整求解使用 8 个系统，最大 1,088,092 行。
+
+```bash
+python3 -m spmm.round7_design
+python3 -m spmm.round7_inputs
+python3 -m spmm.round7_solver
+python3 scripts/round7_pilot.py --dry-run
+```
+
+上述命令仅查看计划，不下载数据，也不启动 GPU 计时。
+
 ## 第六轮 RTX 4060 结果
 
 [新口径分析与消融](docs/round6-audit/README.md) · [主指标](docs/round6-audit/endpoints.csv) · [47 个矩阵](docs/round6-audit/matrices.csv) · [705 组明细](docs/round6-audit/cases.csv) · [正式归档](benchmarks/rtx4060/RTX4060_R6_20261217T230425Z-2251/) · [实验协议](docs/round6/protocol.md)

@@ -4,9 +4,9 @@
 
 ## 当前任务优先级
 
-第六轮已回传并复核。先读[更新后的指标和分析](docs/round6-audit/README.md)、[4060 任务书](ROUND6_4060.md)和[第六轮方案](docs/round6/protocol.md)。固定 Compact 对默认库目标 1.5×，完整 V6 相对校准集全局最优固定自研核的调度目标 1.3×，整体算子对默认库目标 2.0×。仅列宽、仅规模、仅复用及其组合均归入消融，分开在线计时和离线路径回放。评估集上事后最优的单个固定核只用于敏感性分析。
+第七轮优先。先读 [4060 任务书](ROUND7_4060.md)、[优化与评估协议](docs/round7/protocol.md)、[第六轮问题修复](docs/round7/fixes.md)、[超大矩阵](docs/round7/large.md)、[求解设计](docs/round7/solver.md) 和[校准隔离](docs/round7/calibration.md)。主线提供预实验、输入、查表、校准、独立计分及求解开关。4060 端需要完成新核、完整调度、正式入口、验证、分析和导出。没有实测前不要将设计数字称作性能结果。
 
-40 个校准矩阵用于选核。37 个原评估矩阵作回归，8 个新合成与 2 个新公开矩阵作留出。历史归档不覆盖，复算表放在归档外。复现第五轮时引用[第五轮纠偏](docs/round5-audit/README.md)。
+固定 Compact 对默认库目标 1.5×，完整 V7 对校准集唯一全局最优固定自研核 G7 目标 1.3×，完整 V7 对默认库目标 2.0×。七种单因素与组合策略均作在线消融。48 个矩阵仅供校准，47 个旧输入作回归，6 个新合成和 2 个 SuiteSparse 真实矩阵为留出。未见输入仅可在冻结前做身份和资源检查，不得调参。历史结论见[第六轮复算](docs/round6-audit/README.md)。
 
 ## 运行实验时
 
@@ -26,10 +26,12 @@ Mac 端使用 `main`，先拉取并复核 GPU 分支的代码和记录。基线�
 ```bash
 git status --short --branch
 python3 -m unittest discover -s tests -v
-python3 -m spmm.round5_verify benchmarks/rtx4060/RTX4060_R5_20261217T024239Z-461
-python3 -m spmm.round6_design
-python3 -m spmm.round6_score benchmarks/rtx4060/RTX4060_R6_20261217T230425Z-2251 --out results/r6-audit
-python3 scripts/round6_pilot.py --dry-run
+python3 -m spmm.round6_verify benchmarks/rtx4060/RTX4060_R6_20261217T230425Z-2251
+python3 -m spmm.round7_design
+python3 -m spmm.round7_synthetic
+python3 -m spmm.round7_inputs
+python3 -m spmm.round7_solver
+python3 scripts/round7_pilot.py --dry-run
 ```
 
-正式运行接口、归档检查与结果回传见[第六轮任务书](ROUND6_4060.md)。
+正式运行、归档检查与结果回传按[第七轮任务书](ROUND7_4060.md)执行。复现已有实验时按对应历史任务书和实测提交执行。
