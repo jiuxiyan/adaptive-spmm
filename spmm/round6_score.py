@@ -30,30 +30,31 @@ def check_timing(r):
     return t
 
 
-def block_rows(source, spec, names, *, with_paths=False):
+def block_rows(source, spec, names, *, with_paths=False, design=d):
     """Fail closed on missing trials and route changes, including non-primary cells."""
     trials = {}
     paths = {}
-    allowed = {(k, m): set(d.candidates(k,m)) if m in d.SCHEDULES else {m}
+    allowed = {(k, m): set(design.candidates(k,m)) if m in design.SCHEDULES else {m}
                for k in spec['widths'] for m in spec['methods']}
     for r in source:
         name,k,n,m,i = r['matrix'],int(r['k']),int(r['N']),r['method'],int(r['trial'])
         key = (name,k,n,m)
         path = r['chosen']
-        if (name not in names or n not in spec['counts'] or not 0 <= i < d.REPEATS
+        if (name not in names or n not in spec['counts'] or not 0 <= i < design.REPEATS
                 or path not in allowed.get((k,m),()) or paths.setdefault(key,path)!=path):
             raise ValueError(f'unsupported route or trial: {key}, {i}, {path}')
-        vals = trials.setdefault(key,[None]*d.REPEATS)
+        vals = trials.setdefault(key,[None]*design.REPEATS)
         if vals[i] is not None:
             raise ValueError(f'duplicate trial: {key}, {i}')
         vals[i] = check_timing(r)
-    if len(trials)*d.REPEATS != spec['raw'] or any(None in x for x in trials.values()):
+    if len(trials)*design.REPEATS != spec['raw'] or any(None in x for x in trials.values()):
         raise ValueError('incomplete trial grid; report coverage separately')
     for name in sorted(names):
         for k in spec['widths']:
             for n in spec['counts']:
                 key = name,k,n
-                if V in spec['methods'] and paths[key+(V,)] != paths[key+('v6_repeat',)]:
+                live, repeat = getattr(design, 'REPEAT_PAIR', (V, 'v6_repeat'))
+                if live in spec['methods'] and paths[key+(live,)] != paths[key+(repeat,)]:
                     raise ValueError('independent repeat took a different route')
                 times = {m:trials[key+(m,)] for m in spec['methods']}
                 if with_paths:
@@ -62,15 +63,15 @@ def block_rows(source, spec, names, *, with_paths=False):
                     yield key, times
 
 
-def _blocks(folder, phases):
+def _blocks(folder, phases, *, design=d):
     """Each calibration and evaluation block must match the locked input manifest."""
     folder = Path(folder)
-    ids = d.identities()
+    ids = design.identities()
     shapes = {}
     for phase in phases:
-        names = set(d.inventory(phase))
-        for block in d.WIDTHS:
-            spec = d.phase_spec(phase, block)
+        names = set(design.inventory(phase))
+        for block in design.WIDTHS:
+            spec = design.phase_spec(phase, block)
             stem = spec['phase']
             with (folder/(stem+'_matrices.csv')).open(encoding='utf8', newline='') as f:
                 rows = list(csv.DictReader(f))
@@ -83,7 +84,7 @@ def _blocks(folder, phases):
             if json.loads((folder/(stem+'_skipped.json')).read_text(encoding='utf8')) != []:
                 raise ValueError('skips in '+stem+'; retain the run for review')
             with (folder/(stem+'_raw.csv')).open(encoding='utf8', newline='') as f:
-                for key, times, paths in block_rows(csv.DictReader(f),spec,names,with_paths=True):
+                for key, times, paths in block_rows(csv.DictReader(f),spec,names,with_paths=True,design=design):
                     yield key, times, paths, shapes[key[0]], phase
 
 

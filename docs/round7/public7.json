@@ -1,0 +1,38 @@
+[
+  {
+    "cols": 2999349,
+    "explicit_zeros": 8729442,
+    "field": "real",
+    "fp32_underflow": 0,
+    "group": "Freescale",
+    "matrix": "Freescale2",
+    "matrix_id": 2662,
+    "nnz": 14313235,
+    "nonzeros": 14313235,
+    "order": 2999349,
+    "phase": "public7",
+    "rows": 2999349,
+    "sha256": "4abd92e16ae7a0bd5a7b574748f4ee488736d0097447c82e77972552eda1ae4c",
+    "source_bytes": 132587206,
+    "source_sha256": "20d1b63d77b551e8bda69752aadedd07ed6e9b3931a5dae66e1ba48d8e756412",
+    "url": "https://sparse.tamu.edu/MM/Freescale/Freescale2.tar.gz"
+  },
+  {
+    "cols": 3148440,
+    "explicit_zeros": 0,
+    "field": "pattern",
+    "fp32_underflow": 0,
+    "group": "Gleich",
+    "matrix": "wikipedia-20061104",
+    "matrix_id": 1845,
+    "nnz": 39383235,
+    "nonzeros": 39383235,
+    "order": 3148440,
+    "phase": "public7",
+    "rows": 3148440,
+    "sha256": "5c2e22fa310e453f13097823f58616d5ea45386335a76e771af73b7c83cd280b",
+    "source_bytes": 163341991,
+    "source_sha256": "2d7d980155b134499b1a8e33ed452261624357ff139e38f2f06564f8aca5cb63",
+    "url": "https://sparse.tamu.edu/MM/Gleich/wikipedia-20061104.tar.gz"
+  }
+]
