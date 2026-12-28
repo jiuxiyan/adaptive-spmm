@@ -65,8 +65,10 @@ def kernels(directory):
     path = Path(directory)
     src, so = path/'body.cpp', path/'body.so'
     src.write_text(HOST + '\n#define SPMM_V4_EMULATOR\n' + _SOURCE.read_text() + DRIVE)
+    # Keep compact and compact_sorted bitwise comparable: Apple Clang can
+    # contract only one of the two host loops to FMA. CUDA flags are unchanged.
     subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-shared','-fPIC',
-                    '-fno-strict-aliasing','-O2','-pthread',str(src),'-o',str(so)],check=True)
+                    '-fno-strict-aliasing','-ffp-contract=off','-O2','-pthread',str(src),'-o',str(so)],check=True)
     lib = ct.CDLL(str(so))
     drive = lib.drive
     drive.restype = None

@@ -207,8 +207,7 @@ def decisions(folder,smoke):
     """Decision cost of each mode from the online calibration check; the paid
     and switched shares of every fitted schedule; the four switch classes
     against width_v6 and against the scale default (protocol 5.3, denominators
-    kept apart); and the long-tailed evaluation inputs that the no-tail
-    schedule leaves on its free default while adaptive_v6 changed path."""
+    kept apart). Tail visibility is measured against independent CSR labels."""
     rows=[]
     online=read(folder/'online_check.csv')
     for mode in d6.MODES:
@@ -247,16 +246,40 @@ def decisions(folder,smoke):
             rows.append(dict(kind='classes',label=method,reference=reference,k='',N='',cells=sum(count),
                              unpaid_same=count[0],unpaid_switched=count[1],paid_same=count[2],paid_switched=count[3]))
     meta,_=_load(folder,smoke)
-    tails=[m for m,r in meta.items() if _tail(r)]
-    if tails:
-        live={(r['matrix'],int(r['k']),int(r['N'])):r for r in selection if r['method']==V}
-        for method in TRIGGER:
-            part=[r for r in selection if r['method']==method and r['matrix'] in tails]
-            missed=sum(r['final']==r['default'] and live[r['matrix'],int(r['k']),int(r['N'])]['final']!=
-                       live[r['matrix'],int(r['k']),int(r['N'])]['default'] for r in part)
-            rows.append(dict(kind='tail_missed',label=method,k='',N='',cells=len(part),paid=missed,switched='',
-                             online_ms='',online_p90_ms='',assumed_ms=''))
+    for method in TRIGGER:
+        rows.extend(tail_visibility(meta, selection, method))
     return rows
+
+
+def tail_visibility(meta, selection, method):
+    """Diagnostic visibility, not a claim that the policy classified a tail.
+
+    DP supplies the sampled-long flag (>=128), *not* the full CSR label.
+    DT/DPT have exact pointer statistics. No-scan cells abstain. Compare
+    each against >=256 and CV >=1.5, independently of route and baseline.
+    """
+    out=[]
+    for scope in ('primary','reuse16','single'):
+        counts=dict(tp=0,fp=0,tn=0,fn=0,unread_tail=0,unread_other=0)
+        for r in selection:
+            if r['method']!=method or design.scope(int(r['k']),int(r['N']))!=scope:
+                continue
+            a=meta[r['matrix']]
+            truth=_tail(a)
+            mode=r['mode']
+            if mode=='D0':
+                counts['unread_tail' if truth else 'unread_other']+=1
+                continue
+            if mode not in ('DT','DPT','DP'):
+                raise ValueError('unknown decision mode')
+            signal=(float(a['probe_sampled_longest'])>=d6.LONG if mode=='DP' else truth)
+            counts[('tp' if truth else 'fp') if signal else ('fn' if truth else 'tn')]+=1
+        if sum(counts.values()):
+            positives=counts['tp']+counts['fn']+counts['unread_tail']
+            out.append(dict(kind='tail_visibility',label=method,scope=scope,cells=sum(counts.values()),
+                            tail_cells=positives,**counts,
+                            signal_coverage=counts['tp']/positives if positives else ''))
+    return out
 
 
 def solvers(folder):
@@ -650,6 +673,14 @@ def _text(folder,ops,endpoints,solve,failed,smoke,extra):
         if r['kind']=='classes':
             lines.append(f"| {r['label']} | {r['reference']} | {r['cells']} | {r['unpaid_same']} | {r['unpaid_switched']} | "
                          f"{r['paid_same']} | {r['paid_switched']} |")
+    lines+=['','## 主任务长尾信号覆盖','','真值为最长行至少 256 项且行长变异系数至少 1.5。'
+            'DP 用抽样最长行至少 128 项作代理信号，DT/DPT 能读取精确行指针统计。D0 未读取结构，单独列示。'
+            '下表衡量可见信息，不以换核推断检出率。','',
+            '| 策略 | 长尾组 | 可见正信号 | 已读但无信号 | 长尾未读 | 非长尾误报 |',
+            '|---|---:|---:|---:|---:|---:|']
+    for r in read(folder/'decision_costs.csv'):
+        if r['kind']=='tail_visibility' and r['scope']=='primary':
+            lines.append(f"| {r['label']} | {r['tail_cells']} | {r['tp']} | {r['fn']} | {r['unread_tail']} | {r['fp']} |")
     lines+=['','## 最低检查集','','| 矩阵 | k/N | 付费 | 模式 | 默认路 | 最终路 | adaptive_v6 总时间 ms | width_v6 | cuSPARSE |',
             '|---|---|---|---|---|---|---:|---:|---:|']
     for r in read(folder/'minimum_check.csv'):

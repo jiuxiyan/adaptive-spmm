@@ -17,6 +17,9 @@ from .bounded import budget
 from .round2_verify import event_check, needs_review, projection_audit, solver_audit
 from .stats import read
 
+# Only this pre-fix table may use the historical nested calibration replay.
+# _frozen still reconstructs all entries and checks the full content digest.
+R6_ORIGINAL_TABLE='22c8d98b4a7b02bf14241a1532d83d1c9ae29754bdd0595698bff98930f7fd47'
 NEW='solve5_irregular'
 ABLATION=('baseline','device_residual','fused_update','both')
 
@@ -87,6 +90,23 @@ def _choice(method,row,k,n,tables):
     return method
 
 
+def _same_rebuild(actual,expected):
+    """Allow last-place NumPy differences when re-fitting the pinned WSL run.
+
+    The file digest remains exact. Names, routes, groups, structured keys and
+    integer settings still have to match, as do all replayed decisions.
+    """
+    if isinstance(actual,float) and isinstance(expected,float):
+        return math.isclose(actual,expected,rel_tol=1e-12,abs_tol=1e-13)
+    if isinstance(actual,dict) and isinstance(expected,dict):
+        return actual.keys()==expected.keys() and all(
+            _same_rebuild(actual[k],v) for k,v in expected.items())
+    if isinstance(actual,list) and isinstance(expected,list):
+        return len(actual)==len(expected) and all(
+            _same_rebuild(a,b) for a,b in zip(actual,expected))
+    return type(actual) is type(expected) and actual==expected
+
+
 def _frozen(folder,tables,info,all_widths):
     """The frozen routes are exactly what this run's calibration rebuilds."""
     frozen=json.loads((folder/'routes.json').read_text())
@@ -96,8 +116,9 @@ def _frozen(folder,tables,info,all_widths):
                          nested_parameters=info.get('nested_parameters'),fallback=frozen['fallback'],
                          fit_seconds=frozen.get('fit_seconds'),nested_seconds=frozen.get('nested_seconds')))
     skip={'kernels','upload','kernels_r6','sha256'}
-    invariant(all(frozen[key]==value for key,value in rebuilt.items()) and set(frozen)-skip==set(rebuilt)
-              and frozen['sha256']==d5.digest({k:v for k,v in frozen.items() if k!='sha256'})
+    stored={k:v for k,v in frozen.items() if k not in skip}
+    invariant(frozen['sha256']==d5.digest({k:v for k,v in frozen.items() if k!='sha256'})
+              and (_same_rebuild(stored,rebuilt) if frozen['sha256']==R6_ORIGINAL_TABLE else stored==rebuilt)
               and set(tables['adaptive_v6'].width)==set(all_widths) and set(tables['width_v5'].width)==set(all_widths),
               'cannot reconstruct V6/V5 decisions from calibration')
 
@@ -132,7 +153,10 @@ def validate(folder,smoke=False,identity=None):
         return json.loads((folder/name).read_text(encoding='utf8'))
     device=obj('test_base_run.json')['device']
     invariant('4060' in device['device'] and device['cusparse']>0,'expected a 4060 with cuSPARSE')
-    tables,info=p.plans(folder,smoke)
+    if not smoke and obj('routes.json').get('sha256')==R6_ORIGINAL_TABLE:
+        tables,info=d6.tables(folder,_archive=True)
+    else:
+        tables,info=p.plans(folder,smoke)
     all_widths=sorted(p.SMOKE['widths']['base']+p.SMOKE['widths']['wide'] if smoke
                       else design.WIDTHS['base']+design.WIDTHS['wide'])
     counts,changes,skips={},[],0

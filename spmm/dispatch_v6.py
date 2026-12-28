@@ -27,7 +27,8 @@ same leaf of the training fold, never the dimensionless log score.
 The mode of every cell and (lam, kappa, tau) are chosen by an inner
 leave-one-unit-out replay inside the training fold; nested() repeats that
 from an outer held-out unit. No test or hold-out timing, name or label is
-read here.
+read here. The private _archive flag reproduces the original, biased R6
+calibration only when checking its historical frozen manifest.
 """
 from collections import defaultdict
 from math import exp, isclose, isfinite, log
@@ -94,6 +95,18 @@ def units(names=()):
     # holds out whole groups); a member of a split group is a unit of its own.
     return tuple(g for g in whole if set(g)<=names)+tuple(
         (n,) for n in sorted(names-{n for g in whole if set(g)<=names for n in g}))
+
+
+def _partition(names,unit_groups):
+    """Explicit groups must partition the current fold, without partial units."""
+    if unit_groups is None:
+        return units(names)
+    groups=tuple(tuple(g) for g in unit_groups)
+    flat=[x for g in groups for x in g]
+    if (not groups or not all(groups) or len(set(flat))!=len(flat)
+            or set(flat)!=set(names)):
+        raise ValueError('calibration units must partition the fold exactly once')
+    return groups
 
 
 def ultra(A):
@@ -167,17 +180,21 @@ def cost_ms(row,mode):
     return float(row[f'dec_{mode.lower()}_ms'])
 
 
-def records(folder,*,strict=True):
-    """Per-matrix records of the ten calibration rectangles of this run.
+def _decision_cost(recs,sample,mode):
+    return float(np.exp(np.mean([log(cost_ms(recs[x]['row'],mode)) for x in sample])))
+
+
+def records(folder,*,strict=True,protocol=design):
+    """Per-matrix records of the calibration rectangles of this run.
 
     strict requires the locked inventory and fingerprints of every phase. A
     development smoke run on a subset passes strict=False and gets small
     tables that are never used for a formal result."""
     folder=Path(folder)
-    ids=design.identities() if strict else {}
+    ids=protocol.identities() if strict else {}
     out=defaultdict(dict)
-    for phase in design.CAL:
-        allowed=set(design.inventory(phase))
+    for phase in protocol.CAL:
+        allowed=set(protocol.inventory(phase))
         for block in d5.BLOCKS:
             spec=json.loads((folder/f'{phase}_{block}_run.json').read_text())
             rows=read(folder/f'{phase}_{block}_matrices.csv')
@@ -201,8 +218,8 @@ def records(folder,*,strict=True):
                 trial=(name,k,m,n,int(r['trial']))
                 if trial in trials or not 0<=trial[-1]<spec['rounds'] or k not in spec['widths'] or n not in counts:
                     raise ValueError('duplicate or out-of-grid calibration trial')
-                if strict and m not in design.candidates(k):
-                    raise ValueError('calibration path outside the R6 pool')
+                if strict and m not in protocol.candidates(k):
+                    raise ValueError('calibration path outside the declared pool')
                 trials.add(trial)
                 rec=(float(r['prepare_ms']),float(r['call_ms']))
                 if not all(isfinite(v) and v>0 for v in rec) or not isclose(
@@ -246,14 +263,14 @@ def _total(rec,n,m,cache):
 
 class Base:
     """Unified cost table and the four feature-free schedules of one fold."""
-    def __init__(self,records,pool,cache=None):
+    def __init__(self,records,pool,cache=None,*,unit_groups=None):
         self.pool=pool
         cache={} if cache is None else cache
         self.k=tuple(sorted(records))
         self.names=tuple(sorted(records[self.k[0]]))
         if any(sorted(recs)!=list(self.names) for recs in records.values()):
             raise ValueError('every width needs the same calibration matrices')
-        group={n:i for i,g in enumerate(units(self.names)) for n in g}
+        group={n:i for i,g in enumerate(_partition(self.names,unit_groups)) for n in g}
         self.unit={n:group[n] for n in self.names}
         self.rows={n:int(records[self.k[0]][n]['row']['rows']) for n in self.names}
         self.nnz={n:int(records[self.k[0]][n]['row']['nnz']) for n in self.names}
@@ -454,8 +471,8 @@ _PROBE=_probe_cell()
 class Model:
     """One frozen gated schedule: the cost table of its training fold, the
     mode of every cell and, where features are read, its tree and costs."""
-    def __init__(self,records,pool,found,*,features=FEATURES,modes=MODES,always_probe=False):
-        self.base=Base(records,pool)
+    def __init__(self,records,pool,found,*,features=FEATURES,modes=MODES,always_probe=False,unit_groups=None):
+        self.base=Base(records,pool,unit_groups=unit_groups)
         features={m:tuple(v) for m,v in features.items()}
         best=found['best']
         self.lam=float(best['lam']);self.kappa=float(best['kappa']);self.tau=float(best['tau'])
@@ -463,8 +480,7 @@ class Model:
         self.modes=tuple(modes);self.always_probe=bool(always_probe)
         self.cells={}
         rows=records[self.base.k[0]]
-        self.dec={m:float(np.exp(np.mean([log(cost_ms(rows[n]['row'],m)) for n in self.base.names])))
-                  for m in MODES}
+        self.dec={m:_decision_cost(rows,self.base.names,m) for m in MODES}
         for (s,k,n),mode in sorted(found['gate'].items()):
             if mode=='D0':
                 continue
@@ -477,7 +493,7 @@ class Model:
             LU=np.log(self.base.time[k][take][:,n,c]/np.array([self.base.nnz[x] for x in names]))
             tree=Tree(self.features[mode],X,Y,LU,[self.base.unit[x] for x in names])
             value,se,lu=tree.stats(self.lam)
-            cost=float(np.exp(np.mean([log(cost_ms(rows[x]['row'],mode)) for x in names])))
+            cost=_decision_cost(rows,names,mode)
             self.cells[s,k,n]=Cell(mode,tree.nodes,value,se,lu,cost,self.kappa,self.tau,d,self.base.valid[k],
                                    node=tree.inner_stats(self.lam))
 
@@ -527,7 +543,26 @@ class Model:
         return out
 
 
-def search(records,pool,names,*,features=FEATURES,modes=MODES):
+def _picks(stats,leaf,nnz,cost,default,*,archive_ms=None):
+    """Predict the choice for every parameter tuple before scoring any of them.
+
+    Match Cell.decide: log-unit time is fitted separately for each lambda.
+    Only historical R6 verification passes the measured default here.
+    """
+    picks={}
+    for lam,(value,se,lu) in stats.items():
+        td=nnz*exp(lu[leaf]) if archive_ms is None else archive_ms
+        ratio=np.exp(value[leaf])
+        gain=td*(1.-ratio)-cost
+        for kappa in KAPPAS:
+            safe=gain-kappa*td*ratio*se[leaf]
+            j=int(np.argmax(safe))
+            for tau in TAUS:
+                picks[lam,kappa,tau]=j if safe[j]>tau*td else default
+    return picks
+
+
+def search(records,pool,names,*,features=FEATURES,modes=MODES,unit_groups=None,class_costs=False,_archive=False):
     """Inner leave-one-unit-out choice of (lam, kappa, tau) and of the mode of
     every cell, inside one training set.
 
@@ -538,21 +573,34 @@ def search(records,pool,names,*,features=FEATURES,modes=MODES):
     only where its mean over units less one standard error beats D0; equal
     scores keep the mode that reads less. The objective is that bound over
     units of the mean over all cells; ties keep fewer scans, then the simpler
-    parameters."""
-    groups=units(names)
+    parameters. Set class_costs=True for R7 to match deployed class-local
+    scan costs. The default keeps the global R6 estimator for comparisons."""
+    names=tuple(sorted(names))
+    groups=_partition(names,unit_groups)
+    if len(groups)<2:
+        raise ValueError('inner search needs at least two independent units')
     features={m:tuple(v) for m,v in features.items()}
     cache={}
-    whole=Base(_subset(records,names),pool,cache)
-    rows=records[whole.k[0]]
-    X={(m,n):from_row(rows[n]['row'],m,features) for m in modes if m!='D0' for n in whole.names}
+    widths=tuple(sorted(records))
+    if any(not set(names)<=set(records[k]) for k in widths):
+        raise ValueError('every width needs the same calibration matrices')
+    rows=records[widths[0]]
+    scales={x:scale(int(rows[x]['row']['rows'])) for x in names}
+    X={(m,n):from_row(rows[n]['row'],m,features) for m in modes if m!='D0' for n in names}
     keys=[(lam,kappa,tau) for lam in LAMBDAS for kappa in KAPPAS for tau in TAUS]
     net={key:{} for key in keys};free={}
-    cells=[(s,k,n) for k in whole.k for s in range(len(SCALES)+1) for n in range(len(COUNTS))]
+    cells=[(s,k,n) for k in widths for s in range(len(SCALES)+1) for n in range(len(COUNTS))]
     for group in groups:
-        train=[n for n in whole.names if n not in group]
-        fold=Base(_subset(records,train),pool,cache)
+        train=[n for n in names if n not in group]
+        fold=Base(_subset(records,train),pool,cache,unit_groups=[g for g in groups if g!=group])
         recs=records[fold.k[0]]
-        dec={m:float(np.exp(np.mean([log(cost_ms(recs[n]['row'],m)) for n in train]))) for m in MODES}
+        d0=_decision_cost(recs,train,'D0')
+        dec={}
+        for s in set(fold.scale.values()):
+            sample=[x for x in train if not class_costs or fold.scale[x]==s]
+            for m in modes:
+                if m!='D0':
+                    dec[s,m]=_decision_cost(recs,sample,m)
         place={n:i for i,n in enumerate(fold.names)}
         for k in fold.k:
             valid=fold.valid[k];names_k=[n for n in fold.names if n in records[k]]
@@ -568,7 +616,7 @@ def search(records,pool,names,*,features=FEATURES,modes=MODES):
                 if len({fold.unit[n] for n in members})<MIN_UNITS:
                     continue
                 idx=[where[n] for n in members]
-                held=[x for x in group if x in records[k] and whole.scale[x]==s]
+                held=[x for x in group if x in records[k] and scales[x]==s]
                 for n in range(len(COUNTS)):
                     d=fold.default[s,k,n];c=valid.index(d)
                     Y=cost[idx][:,n,:]-cost[idx][:,n,c:c+1]
@@ -580,22 +628,17 @@ def search(records,pool,names,*,features=FEATURES,modes=MODES):
                                   [fold.unit[x] for x in members])
                         stats={lam:tree.stats(lam) for lam in LAMBDAS}
                         for x in held:
-                            leaf=tree.leaf(X[mode,x]);td=held_time(x,n,d)
-                            for lam,(value,se,lu) in stats.items():
-                                ratio=np.exp(value[leaf])
-                                gain=td*(1.-ratio)-dec[mode]
-                                for kappa in KAPPAS:
-                                    safe=gain-kappa*td*ratio*se[leaf]
-                                    j=int(np.argmax(safe))
-                                    for tau in TAUS:
-                                        pick=j if safe[j]>tau*td else c
-                                        net[lam,kappa,tau][x,k,n,mode]=log(td/(held_time(x,n,valid[pick])+dec[mode]))
+                            picks=_picks(stats,tree.leaf(X[mode,x]),int(rows[x]['row']['nnz']),
+                                         dec[s,mode],c,archive_ms=held_time(x,n,d) if _archive else None)
+                            actual=held_time(x,n,d)
+                            for key,pick in picks.items():
+                                net[key][x,k,n,mode]=log(actual/(held_time(x,n,valid[pick])+dec[s,mode]))
             for x in group:
                 if x not in records[k]:
                     continue
                 for n in range(len(COUNTS)):
-                    td=held_time(x,n,fold.default.get((whole.scale[x],k,n),fold.budget[k][n]))
-                    free[x,k,n]=log(td/(td+dec['D0']))
+                    td=held_time(x,n,fold.default.get((scales[x],k,n),fold.budget[k][n]))
+                    free[x,k,n]=log(td/(td+d0))
     table={};gates={}
     for key in keys:
         gate={};scans=0
@@ -605,11 +648,11 @@ def search(records,pool,names,*,features=FEATURES,modes=MODES):
                 per=[]
                 for group in groups:
                     vals=[free[x,k,n] if mode=='D0' else net[key][x,k,n,mode]
-                          for x in group if whole.scale[x]==s and (x,k,n) in free
+                          for x in group if scales[x]==s and (x,k,n) in free
                           and (mode=='D0' or (x,k,n,mode) in net[key])]
                     if vals:
                         per.append(float(np.mean(vals)))
-                if per and len(per)==sum(1 for g in groups if any(whole.scale[x]==s and (x,k,n) in free for x in g)):
+                if per and len(per)==sum(1 for g in groups if any(scales[x]==s and (x,k,n) in free for x in g)):
                     score[mode]=_lcb(per)
             if not score:
                 continue
@@ -620,10 +663,10 @@ def search(records,pool,names,*,features=FEATURES,modes=MODES):
         for group in groups:
             vals=[]
             for x in group:
-                for k in whole.k:
+                for k in widths:
                     for n in range(len(COUNTS)):
                         if (x,k,n) in free:
-                            mode=gate.get((whole.scale[x],k,n),'D0')
+                            mode=gate.get((scales[x],k,n),'D0')
                             vals.append(free[x,k,n] if mode=='D0' else net[key][x,k,n,mode])
             if vals:
                 per.append(float(np.mean(vals)))
@@ -636,7 +679,7 @@ def search(records,pool,names,*,features=FEATURES,modes=MODES):
                                 scans=sum(READS[m] for m in gates[k].values())) for k in order])
 
 
-def nested(records,*,pool=None,features=FEATURES,modes=MODES):
+def nested(records,*,pool=None,features=FEATURES,modes=MODES,unit_groups=None,class_costs=False,_archive=False):
     """Outer leave-one-unit-out replay. The modes, trees, decision costs and
     the default and width_v6 paths of every decision come from the training
     fold only. One row per held-out (matrix, k, N): the mode that was read,
@@ -645,10 +688,17 @@ def nested(records,*,pool=None,features=FEATURES,modes=MODES):
     pool=pool or design.candidates
     names=sorted(records[sorted(records)[0]])
     rows=[];chosen=[]
-    for group in units(names):
+    groups=_partition(names,unit_groups)
+    if any(sorted(recs)!=names for recs in records.values()):
+        raise ValueError('every width needs the same calibration matrices')
+    for group in groups:
         train=[n for n in names if n not in group]
-        found=search(records,pool,train,features=features,modes=modes)
-        model=Model(records,pool,found,features=features,modes=modes)
+        training=_subset(records,train)
+        remaining=[g for g in groups if g!=group]
+        found=search(training,pool,train,features=features,modes=modes,unit_groups=remaining,
+                     class_costs=class_costs,_archive=_archive)
+        model=Model(records if _archive else training,pool,found,features=features,modes=modes,
+                    unit_groups=groups if _archive else remaining)
         chosen.append(dict(unit='+'.join(group),**found['best'],
                            gate={f'{s},{k},{COUNTS[n]}':m for (s,k,n),m in sorted(found['gate'].items())}))
         base=model.base
@@ -712,7 +762,7 @@ def baselines(folder,*,smoke=False):
     return out,info
 
 
-def tables(folder,*,smoke=False,replay=True):
+def tables(folder,*,smoke=False,replay=True,_archive=False):
     """Every V6 schedule from the calibration rectangles of this run. The nine
     same-pool schedules share one candidate list; the restricted and the V5
     controls are refitted on the same calibration inputs."""
@@ -724,7 +774,7 @@ def tables(folder,*,smoke=False,replay=True):
     for schedule,variant in VARIANTS.items():
         pool=variant.get('pool',design.candidates)
         features=variant.get('features',FEATURES);modes=variant.get('modes',MODES)
-        found=search(rec,pool,base.names,features=features,modes=modes)
+        found=search(rec,pool,base.names,features=features,modes=modes,_archive=_archive)
         out[schedule]=Model(rec,pool,found,features=features,modes=modes)
         info[schedule]=found
     out['v6_repeat']=out['adaptive_v6']
@@ -734,7 +784,7 @@ def tables(folder,*,smoke=False,replay=True):
     info['fit_seconds']=time.perf_counter()-start
     if replay and not smoke:
         # Honest estimate on calibration: every unit held out in turn.
-        info['nested'],info['nested_parameters']=nested(rec)
+        info['nested'],info['nested_parameters']=nested(rec,_archive=_archive)
         info['nested_seconds']=time.perf_counter()-start-info['fit_seconds']
     return out,info
 
