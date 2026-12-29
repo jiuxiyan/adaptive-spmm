@@ -57,6 +57,47 @@ _R6_MERGE4 = {1: (1, 1), 4: (4, 1), 16: (16, 1), 32: (32, 1), 64: (32, 2), 128: 
 _R6_NAMES = ("tail_queue",) + _R6_TAIL_NAMES + tuple(
     f"merge4_{k}_{s}_{v}_{R6_MERGE4_WARPS}" for k, (s, v) in _R6_MERGE4.items()) + (
     "merge4_64_32_1_4", "merge4_128_32_1_4", "vec_sorted_64_4", "vec_sorted_128_4")
+# R7 (docs/round7/protocol.md, section 3). The formal widths and the four new
+# paths: stream7 and split_tail7 at every formal width, wide7 and bucket7 at
+# 64 and 128 columns. The locked parameters are the outcome of the calibration
+# sweep of 2026-12-29 (scripts/round7_tune.py, docs/round7/development_4060.md
+# section 9): every swept variant stays compiled so that the comparison can be
+# repeated.
+_R7_WIDTHS = (1, 4, 16, 32, 64, 128)
+# stream7: K/V adjacent lanes own one row and V columns each. One, two or four
+# columns per lane are the development comparison; four warps per block is
+# the locked block size, eight the comparison. The sweep kept one column per
+# lane up to 32 columns and two at 64, and moved 128 from four to two columns.
+R7_STREAM_COLS = {1: (1,), 4: (1, 2), 16: (1, 2, 4), 32: (1, 2, 4), 64: (1, 2, 4), 128: (1, 2, 4)}
+R7_STREAM_V = {1: 1, 4: 1, 16: 1, 32: 1, 64: 2, 128: 2}
+R7_STREAM_WARPS = 4
+# split_tail7: rows of at most 256 entries keep the Compact mapping, rows of
+# 257..limit entries one CTA, longer rows are cut into segments of at most
+# `segment` entries with private partials and a fixed-order second kernel.
+# Protocol initial values; the sweep compares 1024/4096 by 256/512.
+R7_SPLIT = dict(limit=4096, segment=512, warps=8)
+R7_SPLIT_BLOCKS = 192     # grid-stride CTAs over (task, column tile) items
+R7_SPLIT_ROWS = 256       # rows per block of the device-side task build
+# wide7 and bucket7: one team of K/(32V) warps per row, each warp on a disjoint
+# block of 32V columns. The sweep locked two columns per lane at both widths
+# (one warp per row at 64, two at 128); four warps per block, eight the comparison.
+R7_WIDE_COLS = {64: (1, 2), 128: (1, 2, 4)}
+R7_WIDE_V = {64: 2, 128: 2}
+R7_W7_WARPS = 4
+# bucket7: a stable sort of every window of `window` rows into the five length
+# classes empty, 1-8, 9-32, 33-256, more than 256. Only a row-number map.
+R7_BUCKET_WINDOWS = (128, 512)
+R7_BUCKET_WINDOW = 512
+_R7_STREAM_NAMES = tuple(f"stream7_{k}_{v}_{R7_STREAM_WARPS}" for k in _R7_WIDTHS for v in R7_STREAM_COLS[k]) + (
+    "stream7_16_1_8", "stream7_32_1_8", "stream7_64_2_8", "stream7_128_2_8", "stream7_128_4_8")
+_R7_WIDE_NAMES = tuple(f"{p}_{k}_{v}_{R7_W7_WARPS}" for p in ("wide7", "bucket7") for k in _R5_WIDTHS
+                       for v in R7_WIDE_COLS[k]) + (
+    "wide7_64_1_8", "wide7_64_2_8", "wide7_128_2_8", "bucket7_64_1_8", "bucket7_64_2_8", "bucket7_128_2_8")
+_R7_SPLIT_NAMES = ("split7_count", "split7_offsets", "split7_build") + tuple(
+    f"split7_main_{limit}_{segment}_{R7_SPLIT['warps']}" for limit in (1024, 4096) for segment in (256, 512)
+) + tuple(f"split7_reduce_{segment}" for segment in (256, 512))
+_R7_MAP_NAMES = tuple(f"bucket7_map_{w}" for w in R7_BUCKET_WINDOWS)
+_R7_NAMES = _R7_STREAM_NAMES + _R7_WIDE_NAMES + _R7_SPLIT_NAMES + _R7_MAP_NAMES
 _SOURCE = Path(__file__).with_name("cuda_kernels.cu")
 
 
@@ -319,6 +360,18 @@ class CUDA:
     # and prepare their own device-side state.
     r6_wide_only = ("sorted_vec",)
     r6_kernels = ("tail_cta", "merge4")
+    # R7. stream7 and split_tail7 at every formal width, wide7 and bucket7 at
+    # 64 and 128 columns. The development controls (three pageable transfers
+    # into one allocation, the Compact kernel on the stream7 upload, and the
+    # single-CTA split) are reachable for the calibration sweep only and are
+    # not in any candidate pool of round7_design.
+    r7_full = ("stream7", "split_tail7")
+    r7_wide = ("wide7", "bucket7")
+    r7_dev = ("stream7_pinned", "stream7_compact", "split7_single")
+    # Calibration sweep only (scripts/round7_tune.py): a dict with any of
+    # stream_v, stream_warps, split=(limit, segment), wide_v, wide_warps and
+    # window. None in every formal measurement; recorded in metadata().
+    r7_override = None
     # Set only by the R5 transfer diagnostics ("static" or "query"); None keeps
     # the production budget basis of every path.
     budget_override = None
@@ -338,7 +391,8 @@ class CUDA:
         self.lib = _CuSparse(cp)
         self.module = cp.RawModule(code=_SOURCE.read_text(encoding="utf-8"), options=("--std=c++17",))
         self.kernel = {name: self.module.get_function(name)
-                       for name in _NAMES + _V3_NAMES + _V4_NAMES + _R5_NAMES + _R5B_NAMES + _R6_NAMES}
+                       for name in _NAMES + _V3_NAMES + _V4_NAMES + _R5_NAMES + _R5B_NAMES + _R6_NAMES
+                       + _R7_NAMES}
 
     def metadata(self):
         cp = self.xp
@@ -367,7 +421,36 @@ class CUDA:
                             merge4=dict(warps=R6_MERGE4_WARPS, lanes_per_group={k: s for k, (s, v) in _R6_MERGE4.items()},
                                         floats_per_lane={k: v for k, (s, v) in _R6_MERGE4.items()},
                                         layout="cursor merge of four adjacent rows on the original CSR, no format"),
-                            sorted_vec="wide_rows COOP=false SORTED=true, first-column order as sorted_wide"))
+                            sorted_vec="wide_rows COOP=false SORTED=true, first-column order as sorted_wide"),
+                    r7=dict(widths=list(_R7_WIDTHS),
+                            stream7=dict(columns_per_lane={k: v for k, v in R7_STREAM_V.items()}, warps=R7_STREAM_WARPS,
+                                         widths=list(_R7_WIDTHS),
+                                         upload="three asynchronous copies of the pageable CSR arrays into one "
+                                                "allocation, the arrays as sub-views at their original offsets; the "
+                                                "host arrays stay valid until the stream completes (control "
+                                                "stream7_pinned: one pinned staging buffer, one copy)",
+                                         mapping="K/V adjacent lanes per row, every lane walks all entries, "
+                                                 "scalar branch of the same kernel for unaligned B or C"),
+                            split_tail7=dict(limit=R7_SPLIT["limit"], segment=R7_SPLIT["segment"], warps=R7_SPLIT["warps"],
+                                             task_blocks=R7_SPLIT_BLOCKS, rows_per_scan_block=R7_SPLIT_ROWS,
+                                             launches_per_call=2,
+                                             build="split7_count, split7_offsets, split7_build on the device: per-row "
+                                                   "task counts, block-local prefix, prefix of block totals, descriptors",
+                                             tasks="rows<=256 Compact mapping; 256<len<=limit one CTA; len>limit segments of "
+                                                   "at most `segment` entries with private partials, second kernel sums a "
+                                                   "row's segments in segment order, nothing atomic",
+                                             bounds="ultra segments <= ceil(nnz/segment)+floor(nnz/(limit+1)), medium rows "
+                                                    "<= floor(nnz/257), partials 4*32*tiles per ultra segment",
+                                             controls="split7_single: the same thresholds, every long row in one CTA"),
+                            wide7=dict(columns_per_lane={k: v for k, v in R7_WIDE_V.items()}, warps_per_block=R7_W7_WARPS,
+                                       widths=list(_R5_WIDTHS),
+                                       mapping="K/(32V) warps per row in natural order, each warp on a disjoint block "
+                                               "of 32V columns, slices of 32 entries, warp-uniform CSR reads"),
+                            bucket7=dict(window=R7_BUCKET_WINDOW, windows=list(R7_BUCKET_WINDOWS),
+                                         classes=[0, "1-8", "9-32", "33-256", ">256"],
+                                         build="bucket7_map: stable counting sort of every window, row-number map only",
+                                         arithmetic="wide7 over the map; every output row keeps its index"),
+                            development_controls=list(self.r7_dev), override=self.r7_override))
 
     def sync(self):
         self.xp.cuda.get_current_stream().synchronize()
@@ -400,15 +483,19 @@ class CUDA:
         staged = method in self.r5_union  # row-group format built in pinned memory
         direct = (method in self.methods or method in self.extra_methods
                   or method in self.r5_direct or staged or method in self.r5_sorted
-                  or method in self.r6_kernels or method in self.r6_wide_only)
+                  or method in self.r6_kernels or method in self.r6_wide_only
+                  or method in self.r7_full or method in self.r7_wide or method in self.r7_dev)
         if not packed and not direct:
             raise ValueError(f"Unknown CUDA method: {method}")
         if not isinstance(k, (int, np.integer)) or min(m, n, k) <= 0:
             raise ValueError("Expected positive dimensions and integer width")
         k = int(k)
-        if (method in self.r5_wide_only or method in self.r6_wide_only) and k not in _R5_WIDTHS:
+        if (method in self.r5_wide_only or method in self.r6_wide_only or method in self.r7_wide) and k not in _R5_WIDTHS:
             # A scalar or packet fallback must never be reported as a wide kernel.
             raise ValueError(f"{method} supports only 64 and 128 columns, got {k}")
+        if method in ("stream7", "stream7_pinned") and k not in _R7_WIDTHS:
+            # stream7 is compiled per formal width; no other kernel stands in.
+            raise ValueError(f"{method} supports only {_R7_WIDTHS} columns, got {k}")
         if method == "merge4" and k not in _R6_MERGE4:
             raise ValueError(f"merge4 supports only {tuple(_R6_MERGE4)} columns, got {k}")
         if max(m, n, k, A.nnz) > _I32:
@@ -452,6 +539,8 @@ class CUDA:
             run = self._prepare_direct(A, k, method, budget)
         elif method in self.r6_kernels:
             run = self._prepare_r6(A, k, method, budget)
+        elif method in self.r7_full or method in self.r7_wide or method in self.r7_dev:
+            run = self._prepare_r7(A, k, method, budget)
         else:
             run = self._prepare_kernel(A, k, method, budget)
 
@@ -593,6 +682,176 @@ class CUDA:
 
         def launch(b, c):
             fn((blocks,), (32*warps,), (*data, b, c, M))
+        return launch
+
+    def _prepare_r7(self, a, k, method, budget):
+        """R7. stream7, split_tail7, wide7 and bucket7 over the original CSR.
+        stream7 brings its own upload; the others upload the three arrays
+        directly and build any state on the device. No host pass reads the
+        structure and no other kernel is called in place of the named one."""
+        cp = self.xp
+        m = a.shape[0]
+        if method.startswith("stream7"):
+            return self._stream_launch(a, k, method, budget)
+        csr = 4*(m+1) + 8*a.nnz
+        _require(csr + (4*m if method == "bucket7" else 0), budget)
+        sources = (a.indptr, a.indices, a.data)
+        data = tuple(cp.asarray(x, order="C") for x in sources)
+        if method == "wide7":
+            launch = self._wide7_launch("wide7", data, m, k)
+        elif method == "bucket7":
+            launch = self._wide7_launch("bucket7", data, m, k, self._bucket_order(data[0], m))
+        else:
+            # The task state is checked on top of the uploaded CSR, so the
+            # budget bounds the whole resident set of the path.
+            launch = self._split_launch(data, m, k, budget - csr, method != "split7_single")
+        shape = (m, k)
+
+        def run(b, _sources=sources):
+            c = cp.empty(shape, dtype=cp.float32)
+            launch(b, c)
+            return c
+        return run
+
+    def _stream_launch(self, a, k, method, budget):
+        """R7 stream7. One allocation holds the three CSR arrays as sub-views
+        at their original offsets. The protocol path (stream7) transfers the
+        three pageable arrays with three asynchronous copies and keeps the
+        host arrays valid until the stream completes. The calibration sweep
+        (development record, section 9) found the pinned staging buffer slower
+        on this machine; it stays as the development control stream7_pinned,
+        whose plan keeps the staging buffer alive until the stream has consumed
+        it. stream7_compact runs the Compact kernel on the stream7 upload (the
+        mapping control)."""
+        cp = self.xp
+        m, z = a.shape[0], a.nnz
+        words = m + 1 + 2*z
+        _require(4*words, budget)
+        sources = (a.indptr, a.indices, a.data)
+        if method != "stream7_pinned":
+            buf = cp.empty(words, dtype=cp.int32)
+            offset = buf.data.ptr
+            for x, size in ((a.indptr, m+1), (a.indices, z), (a.data, z)):
+                cp.cuda.runtime.memcpyAsync(offset, x.ctypes.data, 4*size,
+                                            cp.cuda.runtime.memcpyHostToDevice, self.stream.ptr)
+                offset += 4*size
+            host = None
+        else:
+            host = np.frombuffer(cp.cuda.alloc_pinned_memory(4*words), dtype=np.int32, count=words)
+            host[:m+1] = a.indptr
+            host[m+1:m+1+z] = a.indices
+            host[m+1+z:] = a.data.view(np.int32)
+            buf = cp.asarray(host, order="C", blocking=False)
+        data = (buf[:m+1], buf[m+1:m+1+z], buf[m+1+z:].view(cp.float32))
+        launch = (self._compact_launch(data, m, k) if method == "stream7_compact"
+                  else self._stream_kernel(data, m, k))
+        shape = (m, k)
+
+        def run(b, _host=host, _sources=sources):
+            c = cp.empty(shape, dtype=cp.float32)
+            launch(b, c)
+            return c
+        return run
+
+    def _stream_kernel(self, data, m, k):
+        """Locked stream7 launch shape: L = K/V lanes per row, four warps."""
+        over = self.r7_override or {}
+        v = over.get('stream_v', R7_STREAM_V)[k]
+        warps = over.get('stream_warps', R7_STREAM_WARPS)
+        fn = self.kernel[f"stream7_{k}_{v}_{warps}"]
+        threads = 32*warps
+        blocks = (m*(k//v) + threads - 1)//threads
+        if blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        M = np.int32(m)
+
+        def launch(b, c):
+            fn((blocks,), (threads,), (*data, b, c, M))
+        return launch
+
+    def _wide7_launch(self, name, data, m, k, order=None):
+        """wide7 (natural order) or bucket7 (the row-number map of the window
+        sort). Same arithmetic; the locked variant has two warps per row."""
+        over = self.r7_override or {}
+        v = over.get('wide_v', R7_WIDE_V)[k]
+        warps = over.get('wide_warps', R7_W7_WARPS)
+        team = k//(32*v)
+        fn = self.kernel[f"{name}_{k}_{v}_{warps}"]
+        blocks = (m*team + warps - 1)//warps
+        if blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        M = np.int32(m)
+
+        def launch(b, c, _order=order):
+            if _order is None:
+                fn((blocks,), (32*warps,), (*data, b, c, M))
+            else:
+                fn((blocks,), (32*warps,), (*data, b, c, M, _order))
+        return launch
+
+    def _bucket_order(self, ptr, m):
+        """bucket7: the stable window sort of the row numbers on the device."""
+        window = (self.r7_override or {}).get('window', R7_BUCKET_WINDOW)
+        order = self.xp.empty(m, dtype=self.xp.int32)
+        self.kernel[f"bucket7_map_{window}"](((m+window-1)//window,), (window,), (ptr, order, np.int32(m)))
+        return order
+
+    def _split_launch(self, data, m, k, budget, split=True):
+        """R7 split_tail7. The task list is built on the device in three
+        kernels: per-row task counts with their block-local prefix, the prefix
+        of the block totals and the descriptors. Every call is two launches:
+        the main kernel (tasks, then the short rows with the Compact mapping)
+        and the reduction of the ultra rows, which exits at once when there is
+        none. split=False is the single-CTA control: every long row is one
+        whole-row task and no partial is written."""
+        cp = self.xp
+        limit, segment = (self.r7_override or {}).get('split', (R7_SPLIT["limit"], R7_SPLIT["segment"]))
+        warps = R7_SPLIT["warps"]
+        ptr, idx, val = data
+        z = int(idx.size)
+        ultra = (z + segment - 1)//segment + z//(limit + 1)   # bound of ultra segments
+        medium = z//257                                        # bound of medium rows
+        tiles = (k + 31)//32
+        scan_blocks = (m + R7_SPLIT_ROWS - 1)//R7_SPLIT_ROWS
+        # Two count arrays and two prefix arrays of m words, the block totals,
+        # the descriptors (four words per task), the partials of every ultra
+        # segment (32 floats per column tile) and the two totals.
+        _require(16*m + 8*scan_blocks + 16*(ultra + medium) + 128*max(ultra, 1)*tiles + 8, budget)
+        ucnt, mcnt, useg, mseg = (cp.empty(m, dtype=cp.int32) for _ in range(4))
+        tu, tm = cp.empty(scan_blocks, dtype=cp.int32), cp.empty(scan_blocks, dtype=cp.int32)
+        desc = cp.empty(4*(ultra + medium), dtype=cp.int32)
+        partial = cp.empty(32*max(ultra, 1)*tiles, dtype=cp.float32)
+        total = cp.empty(2, dtype=cp.int32)
+        if scan_blocks > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        # split7_count is one CTA per 256 rows without a stride loop: every
+        # block must be launched or the rows beyond the grid stay uncounted
+        # (an input of 524,288 rows exposed a cap of 1024 blocks in the smoke).
+        # split7_build strides over the rows from a bounded grid.
+        flag = np.int32(1 if split else 0)
+        rows, lim, seg = np.int32(m), np.int32(limit), np.int32(segment)
+        self.kernel["split7_count"]((scan_blocks,), (R7_SPLIT_ROWS,),
+                                    (ptr, ucnt, mcnt, useg, mseg, tu, tm, rows, lim, seg, flag))
+        self.kernel["split7_offsets"]((1,), (R7_SPLIT_ROWS,), (tu, tm, np.int32(scan_blocks)))
+        self.kernel["split7_build"]((min(scan_blocks, 1024),), (R7_SPLIT_ROWS,),
+                                    (ptr, ucnt, mcnt, useg, mseg, tu, tm, desc, total, rows, lim, seg, flag))
+        del ucnt, mcnt, useg, mseg, tu, tm
+        threads = 32*warps
+        tasks = m if k == 1 else ((m+1)//2)*((k+3)//4)
+        short_blocks = (tasks + threads - 1)//threads
+        task_blocks = min((ultra + medium)*tiles, R7_SPLIT_BLOCKS)
+        reduce_blocks = min(max((ultra*tiles + 7)//8, 1), 64)
+        if max(short_blocks + task_blocks, reduce_blocks) > _I32:
+            raise OverflowError("CUDA launch grid exceeds the x dimension limit")
+        fn = self.kernel[f"split7_main_{limit}_{segment}_{warps}"]
+        reduce = self.kernel[f"split7_reduce_{segment}"]
+        M, K = np.int32(m), np.int32(k)
+        short, task = np.int32(short_blocks), np.int32(task_blocks)
+
+        def launch(b, c, _data=data, _desc=desc, _total=total, _partial=partial):
+            fn((short_blocks+task_blocks,), (threads,),
+               (*_data, b, c, _desc, _total, _partial, M, K, short, task))
+            reduce((reduce_blocks,), (256,), (_data[0], _desc, _total, _partial, c, K))
         return launch
 
     def _sorted_arrays(self, data, m):

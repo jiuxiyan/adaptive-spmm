@@ -948,3 +948,349 @@ SPMM_MERGE4(64, 32, 1, 4)  SPMM_MERGE4(128, 32, 1, 4)
 #undef SPMM_TAIL
 #undef SPMM_MERGE4
 #endif
+
+// R7. Four paths over a directly uploaded CSR (docs/round7/protocol.md, 3).
+//   stream7     K/V adjacent lanes own one row and V columns each; no queue,
+//               no reordering, the CSR reads of a subgroup are broadcasts
+//   split_tail7 rows of at most 256 entries keep the Compact mapping, rows of
+//               257..LIMIT entries get one CTA, longer rows are cut into SEG
+//               segments with private partials and a fixed-order reduction
+//   wide7       64/128 columns, natural row order, one team of warps per row,
+//               each warp on a disjoint block of 32V columns
+//   bucket7     the wide7 arithmetic over a row-number map that sorts the rows
+//               of every W-row window into five length classes
+#if defined(__CUDACC__) || defined(__CUDACC_RTC__) || defined(SPMM_R7_EMULATOR)
+
+template<int K, int V, int WPB>
+__device__ __forceinline__ void stream_body(const int* __restrict__ ptr,
+                                            const int* __restrict__ idx,
+                                            const float* __restrict__ val,
+                                            const float* __restrict__ b,
+                                            float* __restrict__ c, int m) {
+    static_assert(K % V == 0 && K/V <= WPB*32 && (V & (V - 1)) == 0 && (WPB*32) % (K/V) == 0,
+                  "invalid stream7 tile");
+    constexpr int L = K/V;
+    using F = Vec<V>;
+    using T = typename F::T;
+    const int t = threadIdx.x;
+    const I pos = (I(blockIdx.x)*WPB*32 + t)/L;
+    if (pos >= m) return;  // L divides the block: uniform for every lane of the row
+    const int lane = t - (t/L)*L;
+    const I first = ptr[pos], end = ptr[pos+1];
+    // The same kernel takes a scalar branch for contiguous but unaligned views.
+    const bool aligned = ((reinterpret_cast<unsigned long long>(b) |
+                          reinterpret_cast<unsigned long long>(c)) & 15ull) == 0;
+    T acc = F::zero(), other = F::zero();
+    I p = first;
+    for (; p + 2 <= end; p += 2) {
+        const T x = F::load(b + I(idx[p])*K + lane*V, aligned);
+        const T y = F::load(b + I(idx[p+1])*K + lane*V, aligned);
+        acc = F::fma(acc, val[p], x);
+        other = F::fma(other, val[p+1], y);
+    }
+    if (p < end)
+        acc = F::fma(acc, val[p], F::load(b + I(idx[p])*K + lane*V, aligned));
+    F::store(c + pos*K + lane*V, F::add(acc, other), aligned);
+}
+
+#define SPMM_STREAM7(K, V, WPB) extern "C" __global__ void stream7_##K##_##V##_##WPB(const int* ptr, const int* idx, const float* val, const float* b, float* c, int m) { stream_body<K, V, WPB>(ptr, idx, val, b, c, m); }
+// Locked columns per lane (R7_STREAM_V) and the development comparison of one,
+// two and four columns per lane at four warps, plus the block-size comparison.
+SPMM_STREAM7(1, 1, 4)
+SPMM_STREAM7(4, 1, 4)   SPMM_STREAM7(4, 2, 4)
+SPMM_STREAM7(16, 1, 4)  SPMM_STREAM7(16, 2, 4)  SPMM_STREAM7(16, 4, 4)
+SPMM_STREAM7(32, 1, 4)  SPMM_STREAM7(32, 2, 4)  SPMM_STREAM7(32, 4, 4)
+SPMM_STREAM7(64, 1, 4)  SPMM_STREAM7(64, 2, 4)  SPMM_STREAM7(64, 4, 4)
+SPMM_STREAM7(128, 1, 4) SPMM_STREAM7(128, 2, 4) SPMM_STREAM7(128, 4, 4)
+SPMM_STREAM7(16, 1, 8)  SPMM_STREAM7(32, 1, 8)  SPMM_STREAM7(64, 2, 8)  SPMM_STREAM7(128, 2, 8)
+SPMM_STREAM7(128, 4, 8)
+#undef SPMM_STREAM7
+
+// A team of T = K/(32V) warps owns one row of 64 or 128 columns. Each warp
+// covers a disjoint block of 32V consecutive columns and walks every entry of
+// the row in slices of 32: the index and value reads are warp-uniform
+// broadcasts and each row pointer is read once per warp, never per column.
+// ORDERED: pos is a position of the bucket map and order[pos] the original row.
+template<int K, int V, int WPB, bool ORDERED = false>
+__device__ __forceinline__ void wide7_body(const int* __restrict__ ptr,
+                                           const int* __restrict__ idx,
+                                           const float* __restrict__ val,
+                                           const float* __restrict__ b,
+                                           float* __restrict__ c, int m,
+                                           const int* __restrict__ order) {
+    static_assert(K % (32*V) == 0 && WPB % (K/(32*V)) == 0, "invalid wide7 tile");
+    constexpr int T = K/(32*V);
+    using F = Vec<V>;
+    using Tt = typename F::T;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const I pos = (I(blockIdx.x)*WPB + warp)/T;
+    if (pos >= m) return;  // uniform for the whole team
+    const I row = ORDERED ? I(order[pos]) : pos;
+    const bool aligned = ((reinterpret_cast<unsigned long long>(b) |
+                          reinterpret_cast<unsigned long long>(c)) & 15ull) == 0;
+    const I colbase = I(warp - (warp/T)*T)*32*V + lane*V;
+    const I first = ptr[row], end = ptr[row+1];
+    Tt acc = F::zero(), other = F::zero();
+    I p = first;
+    for (; p + 32 <= end; p += 32) {
+        #pragma unroll
+        for (int i = 0; i < 32; i += 2) {
+            const Tt x = F::load(b + I(idx[p+i])*K + colbase, aligned);
+            const Tt y = F::load(b + I(idx[p+i+1])*K + colbase, aligned);
+            acc = F::fma(acc, val[p+i], x);
+            other = F::fma(other, val[p+i+1], y);
+        }
+    }
+    for (; p < end; ++p)
+        acc = F::fma(acc, val[p], F::load(b + I(idx[p])*K + colbase, aligned));
+    F::store(c + row*K + colbase, F::add(acc, other), aligned);
+}
+
+#define SPMM_WIDE7(K, V, WPB) extern "C" __global__ void wide7_##K##_##V##_##WPB(const int* ptr, const int* idx, const float* val, const float* b, float* c, int m) { wide7_body<K, V, WPB>(ptr, idx, val, b, c, m, nullptr); }
+#define SPMM_BUCKET7(K, V, WPB) extern "C" __global__ void bucket7_##K##_##V##_##WPB(const int* ptr, const int* idx, const float* val, const float* b, float* c, int m, const int* order) { wide7_body<K, V, WPB, true>(ptr, idx, val, b, c, m, order); }
+// The calibration sweep locked two columns per lane at both widths (R7_WIDE_V:
+// one warp per row at 64, two at 128). One and four columns per lane, and
+// eight warps per block, are the development comparisons.
+SPMM_WIDE7(64, 1, 4)   SPMM_WIDE7(64, 2, 4)   SPMM_WIDE7(128, 1, 4)
+SPMM_WIDE7(128, 2, 4)  SPMM_WIDE7(128, 4, 4)
+SPMM_BUCKET7(64, 1, 4) SPMM_BUCKET7(64, 2, 4) SPMM_BUCKET7(128, 1, 4)
+SPMM_BUCKET7(128, 2, 4) SPMM_BUCKET7(128, 4, 4)
+SPMM_WIDE7(64, 1, 8)   SPMM_WIDE7(64, 2, 8)   SPMM_WIDE7(128, 2, 8)
+SPMM_BUCKET7(64, 1, 8) SPMM_BUCKET7(64, 2, 8) SPMM_BUCKET7(128, 2, 8)
+#undef SPMM_WIDE7
+#undef SPMM_BUCKET7
+
+// Stable counting sort of the rows of one W-row window into five length
+// classes: empty, 1-8, 9-32, 33-256, more than 256 entries. Only the row-number
+// map is written: the CSR arrays stay in place and every output row keeps its
+// index. Rows of the last window beyond m take no place. One CTA per window.
+template<int W>
+__device__ __forceinline__ void bucket_map_body(const int* __restrict__ ptr,
+                                                int* __restrict__ order, int m) {
+    constexpr int NW = W/32, C = 5;
+    __shared__ int count[C][NW], base[C][NW];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const I row = I(blockIdx.x)*W + t;
+    const int len = row < m ? ptr[row+1] - ptr[row] : 0;
+    const int cls = len == 0 ? 0 : len <= 8 ? 1 : len <= 32 ? 2 : len <= 256 ? 3 : 4;
+    #pragma unroll
+    for (int i = t; i < C*NW; i += blockDim.x) count[i/NW][i%NW] = 0;
+    __syncthreads();
+    if (row < m) atomicAdd(&count[cls][warp], 1);
+    __syncthreads();
+    if (t == 0) {
+        int running = 0;
+        for (int c = 0; c < C; ++c)
+            for (int w = 0; w < NW; ++w) { base[c][w] = running; running += count[c][w]; }
+    }
+    __syncthreads();
+    // The stable rank inside the warp: same class (31 for a row beyond m,
+    // which matches nothing) and a smaller lane index.
+    const unsigned same = __match_any_sync(0xffffffffu, row < m ? cls : 31);
+    if (row < m)
+        order[I(blockIdx.x)*W + base[cls][warp] + __popc(same & ((1u << lane) - 1u))] = int(row);
+}
+
+#define SPMM_MAP7(W) extern "C" __global__ void bucket7_map_##W(const int* ptr, int* order, int m) { bucket_map_body<W>(ptr, order, m); }
+SPMM_MAP7(128)  SPMM_MAP7(512)
+#undef SPMM_MAP7
+
+// Rows per block of the scan. Every kernel of the task build is launched
+// with exactly this many threads.
+#define SPMM_RPB 256
+
+// Per-row task counts and their block-local inclusive prefix. A row of more
+// than LIMIT entries yields ceil(len/SEG) segment tasks, or one whole-row task
+// when split is zero (the single-CTA control). A row of 257..LIMIT entries
+// yields one medium task. useg and mseg hold the block-local inclusive sums,
+// bu and bm the block totals.
+extern "C" __global__ void split7_count(const int* __restrict__ ptr, int* __restrict__ ucnt,
+                                        int* __restrict__ mcnt, int* __restrict__ useg,
+                                        int* __restrict__ mseg, int* __restrict__ bu,
+                                        int* __restrict__ bm, int m, int limit, int seg,
+                                        int split) {
+    __shared__ int su[SPMM_RPB], sm[SPMM_RPB];
+    const int t = threadIdx.x;
+    const I r = I(blockIdx.x)*SPMM_RPB + t;
+    int u = 0, med = 0;
+    if (r < m) {
+        const int len = ptr[r+1] - ptr[r];
+        if (len > limit) u = split ? (len + seg - 1)/seg : 1;
+        else if (len > 256) med = 1;
+        ucnt[r] = u; mcnt[r] = med;
+    }
+    su[t] = u; sm[t] = med;
+    __syncthreads();
+    for (int d = 1; d < SPMM_RPB; d <<= 1) {
+        int x = 0, y = 0;
+        if (t >= d) { x = su[t-d]; y = sm[t-d]; }
+        __syncthreads();
+        su[t] += x; sm[t] += y;
+        __syncthreads();
+    }
+    if (r < m) { useg[r] = su[t]; mseg[r] = sm[t]; }
+    if (t == SPMM_RPB - 1) { bu[blockIdx.x] = su[t]; bm[blockIdx.x] = sm[t]; }
+}
+
+// Exclusive prefix of the block totals, in place, one CTA.
+extern "C" __global__ void split7_offsets(int* __restrict__ bu, int* __restrict__ bm, int nb) {
+    __shared__ int su[SPMM_RPB], sm[SPMM_RPB];
+    const int t = threadIdx.x;
+    int cu = 0, cm = 0;
+    for (int b = 0; b < nb; b += SPMM_RPB) {
+        const int i = b + t;
+        const int u = i < nb ? bu[i] : 0, med = i < nb ? bm[i] : 0;
+        su[t] = u; sm[t] = med;
+        __syncthreads();
+        for (int d = 1; d < SPMM_RPB; d <<= 1) {
+            int x = 0, y = 0;
+            if (t >= d) { x = su[t-d]; y = sm[t-d]; }
+            __syncthreads();
+            su[t] += x; sm[t] += y;
+            __syncthreads();
+        }
+        if (i < nb) { bu[i] = su[t] - u + cu; bm[i] = sm[t] - med + cm; }
+        const int last = (nb - b < SPMM_RPB ? nb - b : SPMM_RPB) - 1;
+        cu += su[last]; cm += sm[last];
+        __syncthreads();
+    }
+}
+
+// Descriptors after the two prefix sums: task t < U is ultra segment t, task
+// U + i is the i-th medium row and U the number of segments. Record [row,
+// first, end, first segment of the row, or -1 for an unsplit task]. total is
+// [U + M, U]. Offsets and bounds are computed in 64 bits.
+extern "C" __global__ void split7_build(const int* __restrict__ ptr, const int* __restrict__ ucnt,
+                                        const int* __restrict__ mcnt, const int* __restrict__ useg,
+                                        const int* __restrict__ mseg, const int* __restrict__ bu,
+                                        const int* __restrict__ bm, int* __restrict__ desc,
+                                        int* __restrict__ total, int m, int limit, int seg,
+                                        int split) {
+    const I last = m - 1, lb = last/SPMM_RPB;
+    const int U = useg[last] + bu[lb], M = mseg[last] + bm[lb];
+    for (I r = tid(); r < m; r += I(gridDim.x)*blockDim.x) {
+        const int len = ptr[r+1] - ptr[r];
+        if (len > limit) {
+            const int first = useg[r] + bu[r/SPMM_RPB] - ucnt[r];
+            for (int j = 0; j < ucnt[r]; ++j) {
+                const I start = I(ptr[r]) + (split ? I(j)*seg : 0);
+                const I stop = I(ptr[r+1]);
+                const I end = split ? (start + seg < stop ? start + seg : stop) : stop;
+                int* d = desc + 4*I(first + j);
+                d[0] = int(r); d[1] = int(start); d[2] = int(end);
+                d[3] = split ? first : -1;
+            }
+        } else if (len > 256) {
+            int* d = desc + 4*I(U + mseg[r] + bm[r/SPMM_RPB] - 1);
+            d[0] = int(r); d[1] = ptr[r]; d[2] = ptr[r+1]; d[3] = -1;
+        }
+    }
+    if (tid() == 0) { total[0] = U + M; total[1] = U; }
+}
+
+// The first task_blocks blocks loop over (task, column tile) items with the
+// tail_cta arithmetic over the task range: a medium row writes its output, an
+// ultra segment writes its private partial sums at [segment][tile][column].
+// The other blocks run the rows of at most 256 entries with the unchanged
+// Compact pair mapping. Every output is written once; nothing is atomic.
+template<int LIMIT, int SEG, int WPB>
+__device__ __forceinline__ void split7_body(const int* __restrict__ ptr,
+                                            const int* __restrict__ idx,
+                                            const float* __restrict__ val,
+                                            const float* __restrict__ b,
+                                            float* __restrict__ c,
+                                            const int* __restrict__ desc,
+                                            const int* __restrict__ total,
+                                            float* __restrict__ partial, int m, int k,
+                                            int short_blocks, int task_blocks) {
+    __shared__ float part[WPB][32];
+    if (I(blockIdx.x) < I(task_blocks)) {
+        const I tiles = (I(k)+31)>>5;
+        const int W = k < 32 ? k : 32;
+        const int t = threadIdx.x, lane = t & 31;
+        const int groups = 32/W, stride = groups*WPB, u = lane/W + groups*(t>>5);
+        const I items = I(total[0])*tiles;
+        for (I item = I(blockIdx.x); item < items; item += task_blocks) {
+            const int* d = desc + 4*(item/tiles);
+            const I row = d[0], first = d[1], end = d[2];
+            const I tile = item - (item/tiles)*tiles;
+            const I col = tile*32 + lane%W;
+            const bool live = lane < groups*W && col < k;
+            float a = 0.f, dd = 0.f, e = 0.f, f = 0.f;
+            if (live) {
+                I p = first + u;
+                for (; p + 3*stride < end; p += 4*stride) {
+                    const float x0 = b[I(idx[p])*k+col], x1 = b[I(idx[p+stride])*k+col];
+                    const float x2 = b[I(idx[p+2*stride])*k+col], x3 = b[I(idx[p+3*stride])*k+col];
+                    a += val[p]*x0; dd += val[p+stride]*x1; e += val[p+2*stride]*x2; f += val[p+3*stride]*x3;
+                }
+                for (; p < end; p += stride) a += val[p]*b[I(idx[p])*k+col];
+            }
+            float acc = (a+dd)+(e+f);
+            for (int delta = W; delta < 32; delta <<= 1) {
+                const float other = __shfl_down_sync(0xffffffffu, acc, delta);
+                if (lane + delta < 32) acc += other;
+            }
+            if (lane < W) part[t>>5][lane] = acc;
+            __syncthreads();
+            if (t < W) {
+                float s = 0.f;
+                #pragma unroll
+                for (int w = 0; w < WPB; w += 2) s += part[w][t] + part[w+1][t];
+                if (d[3] >= 0) partial[item*32 + t] = s;
+                else if (tile*32 + t < k) c[row*k + tile*32 + t] = s;
+            }
+            __syncthreads();
+        }
+        return;
+    }
+    const I base = I(task_blocks)*I(blockDim.x);
+    if (k == 1) {
+        const I row = tid() - base;
+        if (row >= m || ptr[row+1]-ptr[row] > 256) return;
+        float s = 0.f;
+        #pragma unroll 4
+        for (I p = ptr[row]; p < ptr[row+1]; ++p) s += val[p]*b[idx[p]];
+        c[row] = s;
+        return;
+    }
+    compact_body<false, 256>(ptr, idx, val, b, c, m, k, nullptr, base);
+}
+
+// One warp per (segment, column tile) item up to total[1]. The first segment
+// of an ultra row sums the private partials of all its segments in segment
+// order and writes the row tile. The single-CTA control has no partials.
+template<int SEG>
+__device__ __forceinline__ void split7_reduce_body(const int* __restrict__ ptr,
+                                                   const int* __restrict__ desc,
+                                                   const int* __restrict__ total,
+                                                   const float* __restrict__ partial,
+                                                   float* __restrict__ c, int k) {
+    const int lane = threadIdx.x & 31;
+    const I warp = tid() >> 5, warps = I(gridDim.x)*(blockDim.x >> 5);
+    const I tiles = (I(k)+31)>>5;
+    const I items = I(total[1])*tiles;
+    for (I item = warp; item < items; item += warps) {
+        const int* d = desc + 4*(item/tiles);
+        if (d[3] < 0) continue;
+        const I row = d[0];
+        const I tile = item - (item/tiles)*tiles;
+        const int n = (ptr[row+1] - ptr[row] + SEG - 1)/SEG;
+        if (tile*32 + lane < k) {
+            float s = 0.f;
+            for (int j = 0; j < n; ++j)
+                s += partial[(I(d[3] + j)*tiles + tile)*32 + lane];
+            c[row*k + tile*32 + lane] = s;
+        }
+    }
+}
+
+#define SPMM_MAIN7(L, S, W) extern "C" __global__ void split7_main_##L##_##S##_##W(const int* ptr, const int* idx, const float* val, const float* b, float* c, const int* desc, const int* total, float* partial, int m, int k, int short_blocks, int task_blocks) { split7_body<L, S, W>(ptr, idx, val, b, c, desc, total, partial, m, k, short_blocks, task_blocks); }
+#define SPMM_REDUCE7(S) extern "C" __global__ void split7_reduce_##S(const int* ptr, const int* desc, const int* total, const float* partial, float* c, int k) { split7_reduce_body<S>(ptr, desc, total, partial, c, k); }
+// Development sweep: limit 1024/4096 by segment 256/512, eight warps per CTA.
+SPMM_MAIN7(1024, 256, 8)  SPMM_MAIN7(1024, 512, 8)  SPMM_MAIN7(4096, 256, 8)  SPMM_MAIN7(4096, 512, 8)
+SPMM_REDUCE7(256)  SPMM_REDUCE7(512)
+#undef SPMM_MAIN7
+#undef SPMM_REDUCE7
+#undef SPMM_RPB
+#endif
