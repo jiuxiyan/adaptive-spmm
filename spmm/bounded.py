@@ -71,6 +71,21 @@ def budget(m, n, nnz, k):
     return dict(host_bytes=host, gpu_bytes=device)
 
 
+def host_need(m, n, nnz, k):
+    """Host bytes of one validation of _measure after the change of 2026-12-29
+    (development record, section 7 item 19): the generator holds B only while
+    it is uploaded and released column blocks come back from the device one
+    at a time; the FP64 reference keeps a64 and |a64| while the methods run,
+    and the pinned staging pool holds one path's blocks at a time. budget()
+    stays the archived model of the end-of-width snapshot."""
+    b = 4*n*k
+    csr = 8*nnz + 4*(m+1)
+    a64 = 12*nnz + 4*(m+1)
+    slab = 8*max(m,n)*_columns(m,n,k)
+    pinned = 12*nnz + 4*m*_columns(m,n,k) + _UPLOAD
+    return max(b + csr + _UPLOAD, 2*a64 + csr + 5*slab + pinned)
+
+
 def _snapshot(backend, name, a, k):
     """End-of-width sample outside all timings, before releasing the pools."""
     reserved=free=total=0
@@ -117,10 +132,17 @@ def _upload(backend, x):
     return b
 
 
-def _check_group(backend, a64, abs64, x, outputs):
-    """Same two global error measures as experiment.check, without sampling."""
+def _check_group(backend, a64, abs64, x, outputs, strict=True, device_x=None, bad=None):
+    """Same two global error measures as experiment.check, without sampling.
+
+    strict raises on the first failing path (R4-R6). Otherwise a failing path
+    is left out of the result and, when `bad` is a dict, recorded there with
+    its two measured errors so the caller lists it as skipped; the thresholds
+    do not change (R7 large inputs). x is the dense input on the host, or only
+    its shape (n, k) when device_x (the same values on the device) is given:
+    every column block is then copied back once."""
     m, n = a64.shape
-    k = x.shape[1]
+    k = x[1] if device_x is not None else x.shape[1]
     for y in outputs.values():
         if y.shape != (m,k) or y.dtype != np.float32:
             raise ArithmeticError('invalid output dimensions or dtype')
@@ -130,8 +152,10 @@ def _check_group(backend, a64, abs64, x, outputs):
     width = _columns(m,n,k)
     for lo in range(0,k,width):
         hi = min(k, lo+width)
+        block = backend.host(device_x[:,lo:hi]) if device_x is not None else x[:,lo:hi]
         # Own the FP64 slice before taking absolute values in place.
-        z = np.array(x[:,lo:hi], dtype=np.float64, order='C', copy=True)
+        z = np.array(block, dtype=np.float64, order='C', copy=True)
+        del block
         reference = a64 @ z
         np.abs(z, out=z)
         scale = abs64 @ z
@@ -145,7 +169,10 @@ def _check_group(backend, a64, abs64, x, outputs):
             diff = np.subtract(part, reference, dtype=np.float64)
             del part
             if not np.isfinite(diff).all():
-                raise ArithmeticError(f'non-finite result for {path}')
+                if strict:
+                    raise ArithmeticError(f'non-finite result for {path}')
+                maxima[path] = math.inf
+                continue
             squares[path] += float(np.einsum('ij,ij->', diff, diff))
             np.abs(diff, out=diff)
             diff /= scale
@@ -156,8 +183,12 @@ def _check_group(backend, a64, abs64, x, outputs):
     for path in outputs:
         rel = math.sqrt(squares[path])/max(math.sqrt(norm2),1.e-30)
         if not 0 <= rel <= 2.e-5 or not 0 <= maxima[path] <= 2.e-5:
-            raise ArithmeticError((path,rel,maxima[path]))
-        result[path] = rel,maxima[path]
+            if strict:
+                raise ArithmeticError((path,rel,maxima[path]))
+            if bad is not None:
+                bad[path] = rel, maxima[path]
+        else:
+            result[path] = rel, maxima[path]
     return result
 
 
@@ -172,27 +203,43 @@ def _output(backend, a, k, method, reuse, b):
     return result
 
 
-def _validate(backend, a, fixed, k, reuse, failures):
-    """Two real inputs, one host copy at a time. Share references within groups."""
+def _validate(backend, a, fixed, k, reuse, failures, numerics, strict=True):
+    """Two real inputs, generated and uploaded one at a time; the host copy
+    of B is released once it is on the device and every column block of the
+    reference is copied back once (3M-row inputs, R7). References are shared
+    within groups and the staging pools are released after every group, so
+    the pinned blocks of the paths never add to the FP64 reference."""
     gen = np.random.default_rng(42+k)
     m,n = a.shape
+    buffers = []
+    for _ in range(2):
+        x = gen.standard_normal((n,k),dtype=np.float32)
+        buffers.append(_upload(backend,x))
+        backend.sync()
+        del x
     a64 = a.astype(np.float64)
     abs64 = abs(a64)
     limit = _OUTPUTS if backend.name=='cuda' else 128*_MIB
     group_size = max(1,limit//(4*m*k))
-    buffers, errors = [], {}
-    for _ in range(2):
-        x = gen.standard_normal((n,k),dtype=np.float32)
-        b = _upload(backend,x)
-        buffers.append(b)
-        backend.sync()
+    errors = {}
+    for b in buffers:
         outputs = {}
 
         def flush():
             if outputs:
-                for path, pair in _check_group(backend,a64,abs64,x,outputs).items():
+                bad = {}
+                checked = _check_group(backend,a64,abs64,(n,k),outputs,strict,device_x=b,bad=bad)
+                for path, pair in checked.items():
+                    if path in failures:
+                        continue
                     errors[path] = tuple(map(max,errors.get(path,(0.,0.)),pair))
+                for path, pair in bad.items():
+                    failures[path] = 'numerical_check_failed'
+                    numerics[path] = pair
+                    errors.pop(path,None)
                 outputs.clear()
+            if backend.name=='cuda' and backend.xp is not np:
+                _trim(backend)
 
         for method in fixed:
             if method in failures:
@@ -213,7 +260,6 @@ def _validate(backend, a, fixed, k, reuse, failures):
             if len(outputs) >= group_size:
                 flush()
         flush()
-        del x
     return buffers, errors
 
 
@@ -242,14 +288,38 @@ def _timed(backend,a,k,method,count,buffers):
     return choice,(middle-start)*1e-6,(end-middle)*1e-6/count,(end-start)*1e-6
 
 
-def _measure(backend,name,a,k,methods,adaptive,counts,rounds,protocol,rng):
-    failures, events, rows = {}, [], []
+def _measure(backend,name,a,k,methods,adaptive,counts,rounds,protocol,rng,precheck=None,strict=True):
+    failures, events, rows, numerics = {}, [], [], {}
     fixed = [m for m in methods if m not in adaptive]
     available = _available()
-    estimate = budget(*a.shape,a.nnz,k)['host_bytes']
+    estimate = host_need(*a.shape,a.nnz,k)
+    if precheck is not None:
+        # Per-method feasibility decided before any allocation (R7 k=128), also
+        # when the host model alone refuses the whole width: the precheck list
+        # must still name every (input, width, method).
+        for method in fixed:
+            reason = precheck(name,a,k,method)
+            if reason:
+                failures[method] = reason
     if backend.name == 'cuda' and available is not None and estimate > available:
-        return [],[],dict.fromkeys(methods,'insufficient_host_memory_for_fp64_check')
-    buffers, errors = _validate(backend,a,fixed,k,counts[-1],failures)
+        missing = dict.fromkeys(methods,'insufficient_host_memory_for_fp64_check')
+        missing.update(failures)
+        return [],[],missing
+    buffers, errors = _validate(backend,a,fixed,k,counts[-1],failures,numerics,strict)
+    if backend.name == 'cuda':
+        # Validation released the staging pools: one untimed construction per
+        # fixed path puts its upload blocks back, so that no timed plan pays
+        # for pinning memory (R7, 3M-row inputs).
+        for method in fixed:
+            if method in failures:
+                continue
+            trial = _memory_call(policy.prepare,backend,a,k,method,counts[-1])
+            if trial is None:
+                failures[method] = 'allocation_failed_in_plan'
+                _trim(backend)
+            else:
+                backend.sync()
+                del trial
     # All plans, including the selectable schedules, have at least one
     # untimed construction before interleaved trials. Selection itself is
     # recomputed and charged for every timed job.
@@ -306,7 +376,7 @@ def _measure(backend,name,a,k,methods,adaptive,counts,rounds,protocol,rng):
                              prepare_ms=prep,call_ms=call,total_ms=total,
                              gflops=2*a.nnz*k*1.e-6/call,rel=rel,component=component))
     return ([r for r in rows if r['method'] not in failures],
-            [r for r in events if r['method'] not in failures], failures)
+            [r for r in events if r['method'] not in failures], failures, numerics)
 
 
 def _writer(stream,columns):
@@ -316,8 +386,14 @@ def _writer(stream,columns):
 
 
 def run(backend,folder,phase,rounds,widths,counts,public,methods,inputs,event_protocol,
-        adaptive,extra_features=None):
-    """Accept one canonical CSR at a time, including a distinct large-input phase."""
+        adaptive,extra_features=None,precheck=None,strict_numerics=True):
+    """Accept one canonical CSR at a time, including a distinct large-input phase.
+
+    precheck(name, a, k, method) may refuse a fixed method before any
+    allocation and must return the reason (R7 stress block). With
+    strict_numerics=False a
+    path that fails the FP64 reference is recorded as skipped with its two
+    measured errors instead of aborting the rectangle; the limits stay."""
     folder = Path(folder)
     folder.mkdir(parents=True,exist_ok=True)
     warm,windows,reps = event_protocol
@@ -348,16 +424,17 @@ def run(backend,folder,phase,rounds,widths,counts,public,methods,inputs,event_pr
             print(phase,name,*a.shape,a.nnz,flush=True)
             for k in widths:
                 result = _memory_call(_measure,backend,name,a,k,methods,adaptive,
-                                      counts,rounds,event_protocol,rng)
+                                      counts,rounds,event_protocol,rng,precheck,strict_numerics)
                 memory.append(_snapshot(backend,name,a,k))
                 _trim(backend)
                 if result is None:
-                    result = [],[],dict.fromkeys(methods,'joint_input_or_reference_memory_limit')
-                records,evs,missing = result
+                    result = [],[],dict.fromkeys(methods,'joint_input_or_reference_memory_limit'),{}
+                records,evs,missing,numerics = result
                 nrows += len(records)
                 rw.writerows(records)
                 ew.writerows(evs)
-                skips.extend(dict(matrix=name,k=k,method=m,reason=reason)
+                skips.extend(dict(matrix=name,k=k,method=m,reason=reason,
+                                  **({'rel':numerics[m][0],'component':numerics[m][1]} if m in numerics else {}))
                              for m,reason in missing.items())
             raw.flush()
             events.flush()

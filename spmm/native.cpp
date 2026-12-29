@@ -307,6 +307,52 @@ extern "C" void pointer_stats(int m, const i32* p, double* out) {
     out[5] = double(empty) / m;
 }
 
+// R7. The V7 pointer pass: every statistic of pointer_stats plus the nonzero
+// share of rows of 4096 or more entries and the nonzero count, in one scan.
+// out: [0] mean [1] CV [2] longest [3] nnz beyond 128 per row / nnz
+// [4] nnz share of rows of length >= 256 [5] empty-row share
+// [6] nnz share of rows of length >= 4096 [7] nnz.
+extern "C" void pointer7(int m, const i32* p, double* out) {
+    idx sum = 0, squares = 0, spill = 0, lng = 0, ultra = 0, empty = 0;
+    int longest = 0;
+    int r = 0;
+    for (; r + 8 <= m; r += 8) {
+        idx s = 0, q = 0, sp = 0, lg = 0, ul = 0, em = 0;
+        int lo = longest;
+        for (int i = 0; i < 8; ++i) {
+            const int len = p[r+i+1] - p[r+i];
+            const int over = len - 128;
+            s += len;
+            q += idx(len) * len;
+            sp += over & -(int)(over > 0);
+            lo = std::max(lo, len);
+            lg += len & -(int)(len >= 256);
+            ul += len & -(int)(len >= 4096);
+            em += (int)(len == 0);
+        }
+        sum += s; squares += q; spill += sp; lng += lg; ultra += ul; longest = lo; empty += em;
+    }
+    for (; r < m; ++r) {
+        const int len = p[r+1] - p[r];
+        longest = std::max(longest, len);
+        spill += std::max(0, len - 128);
+        sum += len;
+        squares += idx(len) * len;
+        if (len >= 256) lng += len;
+        if (len >= 4096) ultra += len;
+        if (!len) ++empty;
+    }
+    const double mu = double(sum) / m;
+    out[0] = mu;
+    out[1] = mu ? std::sqrt(std::max(0., double(squares) / m - mu * mu)) / mu : 0;
+    out[2] = double(longest);
+    out[3] = sum ? double(spill) / sum : 0.;
+    out[4] = sum ? double(lng) / sum : 0.;
+    out[5] = double(empty) / m;
+    out[6] = sum ? double(ultra) / sum : 0.;
+    out[7] = double(sum);
+}
+
 // R5. One pass over the row pointers for size and length statistics, then at
 // most 128 equally spaced samples for structure, locality and overlap. The
 // pair statistics and class thresholds repeat signature4 exactly, so the

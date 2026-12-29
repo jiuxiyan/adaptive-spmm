@@ -48,6 +48,9 @@ def native():
     lib.pointer_stats.restype=None
     lib.probe6.argtypes=[ct.c_int]*3+[ct.c_void_p]*3
     lib.probe6.restype=ct.c_int
+    # R7. The single-pass pointer statistics of the V7 DT mode.
+    lib.pointer7.argtypes=[ct.c_int,ct.c_void_p,ct.c_void_p]
+    lib.pointer7.restype=None
     native._lib=lib
     return lib
 
