@@ -75,10 +75,13 @@ def names(phase,smoke):
     return full[:keep] if keep is not None else full
 
 
-def settings(smoke,block):
+def settings(smoke,block,phase='cal'):
+    """Widths, counts, rounds and events of one rectangle. public7 has its
+    own registered grid (4, 16, 32 and 64 columns, N = 1, 8, 32; the k = 128
+    stress block), every other phase the grid of the cal block of its kind."""
     if smoke:
         return SMOKE['widths'][block],SMOKE['counts'],SMOKE['rounds'],SMOKE['events']
-    spec=design.phase_spec('public7' if block=='stress' else 'cal',block)
+    spec=design.phase_spec('public7' if (phase=='public7' or block=='stress') else 'cal',block)
     return tuple(spec['widths']),tuple(spec['counts']),ROUNDS,EVENTS
 
 
@@ -269,7 +272,9 @@ def memory_precheck(backend,phase,block,records,sampler):
 
 def _rectangle(backend,folder,phase,block,smoke,precheck=None):
     spec=design.phase_spec(phase,block)
-    widths,counts,rounds,events=settings(smoke,block)
+    widths,counts,rounds,events=settings(smoke,block,phase)
+    if not smoke:
+        assert (widths,counts)==(tuple(spec['widths']),tuple(spec['counts'])),(phase,block)
     bounded.run(backend,folder,spec['phase'],rounds,widths,counts,phase in TEST and not smoke,spec['methods'],
                 inputs(phase,smoke),events,adaptive=spec['adaptive'],extra_features=d7.extra,
                 precheck=precheck,strict_numerics=False)
@@ -282,7 +287,7 @@ def calibration(backend,folder,smoke=False):
     round2.dump(folder/'design.json',dict(
         planned=design.plan(),smoke=smoke,rounds=ROUNDS if not smoke else SMOKE['rounds'],
         rectangles=[dict(phase=phase,block=block,names=list(names(phase,smoke)),
-                         widths=list(settings(smoke,block)[0]),counts=list(settings(smoke,block)[1]))
+                         widths=list(settings(smoke,block,phase)[0]),counts=list(settings(smoke,block,phase)[1]))
                     for phase,block in rectangles(smoke)]))
     for phase,block in rectangles(smoke):
         if phase in TEST or not names(phase,smoke):
@@ -513,6 +518,9 @@ def online_check(backend,folder,tables,smoke=False):
             costs[int(s),mode]=v['online_ms']
         model.recost(costs)
         rows=measure()
+        wrong=[r for r in rows if r['online']!=r['replay']]
+        if wrong:
+            raise ValueError(f'online decision differs from its replay on {len(wrong)} calibration cells after the refit')
         refits.append(dict(reason='online decision cost deviates more than 25 percent from the estimate',
                            before=dev,after=deviation()))
         dev=deviation()
@@ -665,7 +673,7 @@ def diagnostic27(backend,folder,smoke,flags,force=False):
         spec['cells'].append(f'{matrix} {k}/{n} {method}')
     done=[]
     for (phase,block),spec in sorted(plan.items()):
-        widths,counts,rounds,events=settings(smoke,block)
+        widths,counts,rounds,events=settings(smoke,block,phase)
         # Every method of the rectangle: a schedule may only select a path
         # that the same block benchmarks.
         methods=list(design.phase_spec(phase,block)['methods'])

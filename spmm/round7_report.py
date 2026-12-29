@@ -25,7 +25,7 @@ from .stats import read
 C,W,V='cusparse','width_v7','adaptive_v7'
 OLD_V6='adaptive_v6'
 NEW=('stream7','split_tail7','wide7','bucket7')
-METRICS=(('full','total_ms'),('av','av_ms'),('prepare_av','prepare_av'))
+METRICS=(('full','total_ms'),('av','av_ms'),('prepare_av','prepare_av_ms'))
 TRIGGER=(V,'v7_no_new','v7_no_tail','v7_no_locality','v7_no_library')
 LARGE=('screened_upwind_448','solve5_irregular',*solver.NEW)
 # Protocol 4.3: the cells to read one by one after the freeze.
@@ -319,7 +319,7 @@ def public7(folder):
     selection={(r['matrix'],int(r['k']),int(r['N'])):r for r in read(folder/'selection.csv') if r['method']==V}
     rows=[]
     for name in design.XL:
-        for (m,k,n),_ in sorted(values):
+        for m,k,n in sorted({key[:3] for key in values}):
             if m!=name:
                 continue
             get=lambda method:float(values[m,k,n,method]['total_ms']) if (m,k,n,method) in values else None
@@ -818,7 +818,9 @@ def summarize(folder,smoke=False,tables=None):
         write_rows(folder/'public7_cells.csv',cells7 or [dict(matrix='',k='',N='')])
         write_rows(folder/'stress_cells.csv',_table(stress(folder)) or [dict(kind='',matrix='',N='',method='',k='',total_ms='',
                                                                    prepare_ms='',chosen='',trials='',reason='')])
-        endpoint_rows=[dict(scope=label,**{k:v for k,v in c.items()},goal=design.TARGETS[label] if label in design.TARGETS else '',
+        # The endpoint cells of the formal score carry their own verdict.
+        endpoint_rows=[dict(scope=label,**{k:v for k,v in c.items() if k not in ('scope','verdict')},
+                            goal=design.TARGETS[label] if label in design.TARGETS else '',
                             verdict=c.get('verdict','')) for label,part in endpoints['groups'].items()
                        for name,c in part.items() if isinstance(c,dict) and 'speedup' in c] if endpoints else []
         write_rows(folder/'round7_endpoints.csv',endpoint_rows or [dict(scope='')])

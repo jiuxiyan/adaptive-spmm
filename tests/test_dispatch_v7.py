@@ -1,4 +1,5 @@
 """R7 dispatch: free and paid modes, isolation of the held-out unit, replay."""
+import inspect
 import json
 import unittest
 from unittest.mock import patch
@@ -167,6 +168,31 @@ class Isolation(unittest.TestCase):
                          {k: b[k] for k in ('mode', 'default', 'final', 'switched')})
         self.assertEqual(calls.count('DP'), 1)
         self.assertEqual(calls.count('DT'), 2*(a['mode'] == 'DT'))   # both models read DT once
+
+    def test_always_probe_shares_the_adaptive_table(self):
+        # The forced probe is the caller's name on the shared adaptive_v7
+        # table: same decision, one additional discarded DP read, and the
+        # online cost refit reaches it because there is no second copy.
+        data = records()
+        found = d7.search(data, POOL, data[4], modes=('D0', 'DT'), unit_groups=GROUPS)
+        model = d7.Model(data, POOL, found, modes=('D0', 'DT'), unit_groups=GROUPS)
+        self.assertFalse(model.always_probe)
+        row = data[4]['m0']['row']
+        for n in range(4):
+            calls = []
+            def reader(mode):
+                calls.append(mode)
+                return d7.from_row(row, mode)
+            a, b = {}, {}
+            plain = model._route(int(row['rows']), int(row['nnz']), reader, 4, n, a, True, force=False)
+            forced = model._route(int(row['rows']), int(row['nnz']), reader, 4, n, b, True, force=True)
+            self.assertEqual(plain, forced)
+            self.assertEqual({k: a[k] for k in ('mode', 'default', 'final', 'switched')},
+                             {k: b[k] for k in ('mode', 'default', 'final', 'switched')})
+            self.assertEqual(calls.count('DP'), 1 if a['mode'] not in ('DP', 'DPT') else 2)
+        # d7.tables hands the same object to v7_always_probe and v7_repeat.
+        source = inspect.getsource(d7.tables)
+        self.assertIn("out['v7_always_probe']=out[V]", source)
 
     def test_unregistered_width_falls_back_to_tile_and_records_it(self):
         data = records()

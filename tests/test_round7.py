@@ -55,6 +55,16 @@ class SeventhRound(unittest.TestCase):
             self.assertEqual(set(p.names(phase, True)), set(p.names(phase, False)[:len(p.names(phase, True))]))
         self.assertEqual(p.settings(False, 'base'), ((1, 4, 16, 32), (1, 8, 16, 32), 9, (8, 3, 16)))
         self.assertEqual(p.settings(False, 'stress'), ((128,), (1, 8, 32), 9, (8, 3, 16)))
+        # Every formal rectangle runs exactly its registered grid: public7 has
+        # its own, the first formal run (RTX4060_R7_20261229T000427Z-446) gave
+        # it the cal grid (development record, section 7 item 23).
+        for phase in (*p.CAL, *p.TEST):
+            for block in (('base', 'wide', 'stress') if phase == 'public7' else ('base', 'wide')):
+                spec = design.phase_spec(phase, block)
+                self.assertEqual(p.settings(False, block, phase)[:2], (tuple(spec['widths']), tuple(spec['counts'])), (phase, block))
+        self.assertEqual(p.settings(False, 'base', 'public7')[:2], ((4, 16, 32), (1, 8, 32)))
+        self.assertEqual(p.settings(False, 'wide', 'public7')[:2], ((64,), (1, 8, 32)))
+        self.assertEqual(p.settings(False, 'stress', 'public7')[:2], ((128,), (1, 8, 32)))
         self.assertEqual(p.settings(True, 'wide'), ((64, 128), (8,), 3, (2, 1, 4)))
         self.assertEqual(len(p.rectangles(False)), 2*len(p.CAL+p.TEST)+1)
         self.assertEqual(len(p.rectangles(True)), 2*len(p.CAL+p.TEST))
@@ -157,6 +167,32 @@ class SeventhRound(unittest.TestCase):
         self.assertEqual(_tags(dict(m=dict(tail, rows='1000000')), 'm', 4, 32)[-1], 'million_rows')
         self.assertEqual(_tags(dict(m=tail), 'm', 64, 16), ['reuse16'])
         self.assertEqual(_tags(dict(m=tail), 'm', 1, 32), ['single'])
+
+    def test_formal_tables_of_the_report(self):
+        # Both crashed on the data of the first formal run (development
+        # record, section 7 item 26): the solver table hands compare() the
+        # field names it accepts, and public7 reads the four-part keys of
+        # _load; the smoke archive has no public7 cell, so it never ran.
+        import json, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from spmm import round7_report as report
+        accepted=('total_ms','av_ms','prepare_av_ms')
+        self.assertTrue(all(field in accepted for _,field in report.METRICS))
+        name=design.XL[0]
+        fixed='tail_cta'
+        values={}
+        for method in {report.C,fixed,'scale_v7','scale_budget_v7',report.OLD_V6,report.V,*design.candidates(4)}:
+            values[name,4,8,method]=dict(total_ms='1.0')
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            (folder/'metadata7.json').write_text(json.dumps(dict(selected=fixed)),encoding='utf8')
+            p.write(folder/'selection.csv',[],p.SELECTION)
+            with patch.object(report,'_load',return_value=({name:dict(phase='public7')},values)):
+                rows=report.public7(folder)
+        self.assertEqual([(r['matrix'],r['k'],r['N']) for r in rows],[(name,4,8)])
+        self.assertEqual(rows[0]['g7'],fixed)
+        self.assertIn(rows[0]['best_fixed'],design.candidates(4))
 
 
 if __name__ == '__main__':

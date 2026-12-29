@@ -263,6 +263,9 @@ def validate(folder,smoke=False,identity=None):
               and clocks['deviations']==clock_verdict(clocks['states']),'incomplete or inconsistent clock protocol')
     tables,info,frozen,records=plans(folder,smoke)
     all_widths=sorted(p.settings(smoke,'base')[0]+p.settings(smoke,'wide')[0])
+    # The online calibration check covers the cal grid; the loop variable
+    # ends on the public7 stress rectangle and its N = 1, 8, 32.
+    cal_counts=tuple(p.settings(smoke,'base')[1])
     counts,changes,skips,numeric,stress_skips,sampler_errors={},[],0,0,0,[]
     owner={}
     meta={}
@@ -270,7 +273,7 @@ def validate(folder,smoke=False,identity=None):
         if not p.names(phase,smoke):
             continue
         tag=phase+'_'+block
-        widths,reuses,trials,events=p.settings(smoke,block)
+        widths,reuses,trials,events=p.settings(smoke,block,phase)
         methods=design.phase_spec(phase,block)['methods']
         spec=obj(tag+'_run.json')
         invariant(spec['phase']==tag and spec['backend']=='cuda' and spec['device']==device
@@ -373,7 +376,7 @@ def validate(folder,smoke=False,identity=None):
     online=read(folder/'online_check.csv')
     invariant(online and all(r['online']==r['replay'] for r in online)
               and {(r['matrix'],int(r['k']),int(r['N']),r['method']) for r in online}==
-              set(product([n for phase in p.CAL for n in p.names(phase,smoke)],all_widths,reuses,(d7.V,'v7_always_probe'))),
+              set(product([n for phase in p.CAL for n in p.names(phase,smoke)],all_widths,cal_counts,(d7.V,'v7_always_probe'))),
               'online calibration check incomplete or inconsistent')
     flagged=p.jitter_flags(p.evaluation_trials(folder,smoke),smoke)
     note=json.loads((folder/'diagnostic27.json').read_text(encoding='utf8')) if (folder/'diagnostic27.json').exists() else None
@@ -385,7 +388,7 @@ def validate(folder,smoke=False,identity=None):
             tag=x['block']
             phase,block=tag[len('diagnostic27_'):].rsplit('_',1)
             spec=obj(tag+'_run.json')
-            widths,reuses,_,_=p.settings(smoke,block)
+            widths,reuses,_,_=p.settings(smoke,block,phase)
             invariant(tag.startswith('diagnostic27_') and x['rounds']==27 and spec['rounds']==27
                       and spec['backend']=='cuda' and spec['device']==device and not spec['public']
                       and set(spec['widths'])<=set(widths) and set(spec['counts'])<=set(reuses)

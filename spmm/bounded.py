@@ -152,7 +152,7 @@ def _check_group(backend, a64, abs64, x, outputs, strict=True, device_x=None, ba
     width = _columns(m,n,k)
     for lo in range(0,k,width):
         hi = min(k, lo+width)
-        block = backend.host(device_x[:,lo:hi]) if device_x is not None else x[:,lo:hi]
+        block = backend.host(backend.xp.ascontiguousarray(device_x[:,lo:hi])) if device_x is not None else x[:,lo:hi]
         # Own the FP64 slice before taking absolute values in place.
         z = np.array(block, dtype=np.float64, order='C', copy=True)
         del block
@@ -280,11 +280,16 @@ def _timed(backend,a,k,method,count,buffers):
     choice,plan = policy.prepare(backend,a,k,method,count)
     backend.sync()
     middle = clock()
+    # A new result on every call; the previous one is dropped first, so one
+    # output block serves the N calls. Two cached outputs of the 3M-row inputs
+    # at 128 columns pushed the pool past the device memory and WDDM paged it:
+    # every call of the stress block then took 5 to 30 times longer (first
+    # formal run, development record section 7 item 25).
     for j in range(count):
-        y = plan(buffers[j%2])
+        plan(buffers[j%2])
     backend.sync()
     end = clock()
-    del plan,y
+    del plan
     return choice,(middle-start)*1e-6,(end-middle)*1e-6/count,(end-start)*1e-6
 
 

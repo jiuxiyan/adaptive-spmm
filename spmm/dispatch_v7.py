@@ -378,9 +378,12 @@ class Model:
             cell.cost=float(costs[s,cell.mode])
         self.dec={s:float(costs[s,'D0']) for s in self.dec}
 
-    def _route(self,rows,nnz,features,k,n,trace,paid,mask=()):
+    def _route(self,rows,nnz,features,k,n,trace,paid,mask=(),force=None):
+        """force: the v7_always_probe schedule shares this table and, when it
+        is the caller, additionally reads DP, measured and discarded."""
         if trace is None:
             trace={}
+        force=self.always_probe if force is None else bool(force)
         if k not in self.base.width:
             trace.update(fallback='tile',mode='D0',final='tile',decision_ms=0.,leaf_units=0,informed_level=-1)
             return 'tile'
@@ -388,12 +391,12 @@ class Model:
         default=self.base.default.get((s,k,n),self.base.budget[k][n])
         cell=self.cells.get((s,k,n))
         if cell is None:
-            if paid and self.always_probe:
+            if paid and force:
                 features('DP')   # measured and discarded
             trace.update(mode='D0',default=default,final=default,switched=False,decision_ms=self.dec.get(s,self.dec[-1]),
                          leaf_units=0,informed_level=-1,fallback='cell_without_tree')
             return default
-        if paid and self.always_probe and cell.mode not in ('DP','DPT'):
+        if paid and force and cell.mode not in ('DP','DPT'):
             features('DP')       # measured and discarded
         x=features(cell.mode)
         final,t=cell.decide(x,nnz,mask)
@@ -402,9 +405,11 @@ class Model:
         return final
 
     def select(self,A,k,reuse,mode=None,trace=None):
-        """Online decision inside the timed job. Receives A, k, N and frozen numbers."""
+        """Online decision inside the timed job. Receives A, k, N and frozen
+        numbers. mode names the calling schedule: v7_always_probe shares this
+        table and forces the DP read."""
         return self._route(A.shape[0],int(A.nnz),lambda m:vector(A,m,self.features),k,
-                           COUNTS.index(horizon(reuse)),trace,True)
+                           COUNTS.index(horizon(reuse)),trace,True,force=mode=='v7_always_probe')
 
     def entry(self,row,k,reuse,mode=None,trace=None,mask=()):
         """Independent reconstruction from the exported numerical features.
@@ -530,8 +535,12 @@ def tables(records,*,groups=None,replay=True,v6=True,strict=True):
         found=search(records,pool,names,features=feats,modes=modes,unit_groups=groups)
         out[schedule]=Model(records,pool,found,features=feats,modes=modes,unit_groups=groups)
         info[schedule]=found
+    # Both paid schedules run the frozen adaptive_v7 table: the repeat
+    # independently, the forced probe with one additional, discarded DP read
+    # (select). A second fitted copy would drift from the table after the
+    # online cost refit (development record, section 7 item 24).
     out['v7_repeat']=out[V]
-    out['v7_always_probe']=Model(records,design.candidates,info[V],unit_groups=groups,always_probe=True)
+    out['v7_always_probe']=out[V]
     rec6=None
     if v6:
         out['adaptive_v6'],info['adaptive_v6'],rec6=v6_control(records,strict=strict)
