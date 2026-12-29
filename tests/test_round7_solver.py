@@ -116,3 +116,24 @@ class Solve(unittest.TestCase):
     def test_cuda(self):
         from spmm.cuda_backend import CUDA
         self.check_numerics(CUDA())
+
+    def check_host_inplace(self, backend):
+        """Host true residual with the in-place and fused updates (the R7
+        profiles below DEVICE_ROWS): the refreshed residual is a host array
+        and must be uploaded before it replaces R."""
+        ref, base = proj.solve(self.a, self.f, backend, 'csr', ls_mode='guarded')
+        for update in ('inplace', 'fused', 'separate'):
+            x, run = proj.solve(self.a, self.f, backend, 'csr', ls_mode='guarded', residual='host',
+                                update=update, refresh=2, report_copies=True)
+            self.assertTrue(run['ok'])
+            self.assertGreaterEqual(run['solution_copies'], 1)
+            self.assertEqual(run['rank_min'], base['rank_min'])
+            np.testing.assert_allclose(x, ref, atol=1e-6, rtol=1e-6)
+
+    def test_cpu_host_inplace(self):
+        self.check_host_inplace(CPU())
+
+    @unittest.skipUnless(os.environ.get('SPMM_REQUIRE_CUDA') == '1', 'CUDA device required')
+    def test_cuda_host_inplace(self):
+        from spmm.cuda_backend import CUDA
+        self.check_host_inplace(CUDA())

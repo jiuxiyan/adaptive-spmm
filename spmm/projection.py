@@ -411,7 +411,9 @@ def solve(A,F,backend,method='adaptive',preconditioner='jacobi',tol=1e-5,maxiter
                 if fused:
                     xp.copyto(G[m:],xp.asarray(true))
                 else:
-                    R=xp.ascontiguousarray(true) if inplace else xp.asarray(true)
+                    # true is a host array after a host check: upload it first
+                    # (cupy.ascontiguousarray refuses a numpy argument).
+                    R=xp.ascontiguousarray(xp.asarray(true)) if inplace else xp.asarray(true)
                 backend.sync()
                 checks+=ms(tick)
             if trace:
