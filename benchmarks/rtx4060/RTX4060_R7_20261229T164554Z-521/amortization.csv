@@ -1,0 +1,8 @@
+item,seconds,saved_ms,workloads_to_amortize
+calibration,9982.142115689001,,
+fit,17.44806671799961,,
+nested_replay,204.37062025499836,,
+adaptive_v7 over width_v7,,1559.754097,6411.004274096804
+adaptive_v7 over cusparse,,7977.061456999999,1253.5430792791751
+adaptive_v7 over scale_budget_v7,,192.28408100000004,52004.25396841353
+adaptive_v7 over stream7,,1832.8134870000004,5455.868943203057

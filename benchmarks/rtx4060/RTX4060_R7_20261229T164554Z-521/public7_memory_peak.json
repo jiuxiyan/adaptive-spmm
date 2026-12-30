@@ -1,0 +1,18 @@
+{
+  "peaks": {
+    "public7_base": {
+      "device_used_peak": 5098700800,
+      "samples": 21388
+    },
+    "public7_wide": {
+      "device_used_peak": 6226968576,
+      "samples": 29975
+    },
+    "public7_stress": {
+      "device_used_peak": 8585216000,
+      "samples": 76636
+    }
+  },
+  "sampler_errors": [],
+  "method": "device used = total - free, polled every 50 ms during the rectangle"
+}

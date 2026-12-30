@@ -1,0 +1,4 @@
+schedule,mask,cells,switched,time_ratio,net_ratio
+adaptive_v7,without_DP_features,175,64,1.0274317450161858,1.0262800826364629
+adaptive_v7,without_DT_features,491,254,1.0901033228698895,1.0648847727794004
+adaptive_v7,without_features,616,306,1.0782630696811546,1.0581849390825606

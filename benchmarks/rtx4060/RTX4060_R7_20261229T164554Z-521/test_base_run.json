@@ -1,0 +1,212 @@
+{
+  "backend": "cuda",
+  "device": {
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "compute_capability": "89",
+    "device_id": 0,
+    "gpu_bytes": 8585216000,
+    "cupy": "14.2.0",
+    "driver": 12070,
+    "cuda_runtime": 12090,
+    "cusparse": 12510,
+    "cusparse_lib": "libcusparse.so.12",
+    "ge_crc": "Independent CRC only, GE-SpMM Algorithm 2, arXiv:2007.03179. No CWM.",
+    "cusparse_calls": {
+      "cusparse": "cusparseSpMM DEFAULT",
+      "cusparse2": "cusparseSpMM CSR_ALG2",
+      "spmv": "column loop cusparseSpMV DEFAULT incl. layout"
+    },
+    "dtype": "float32",
+    "layout": "C",
+    "split_max_nnz": 128,
+    "r5": {
+      "wide_segment": 16,
+      "wide_warps": 4,
+      "vec_warps": 4,
+      "union_warps": 4,
+      "wide_widths": [
+        64,
+        128
+      ],
+      "union_record_bytes": 20,
+      "direct": "three cp.asarray uploads, memGetInfo budget",
+      "union": "pinned record buffer, one memcpyAsync, memGetInfo budget"
+    },
+    "r6": {
+      "widths": [
+        1,
+        4,
+        16,
+        32,
+        64,
+        128
+      ],
+      "tail_limit": 256,
+      "tail_warps": 8,
+      "tail_blocks": 192,
+      "tail": "three cp.asarray uploads, device queue of rows longer than the limit, one launch: Compact mapping for short rows, CTA per long row and 32 columns",
+      "merge4": {
+        "warps": 4,
+        "lanes_per_group": {
+          "1": 1,
+          "4": 4,
+          "16": 16,
+          "32": 32,
+          "64": 32,
+          "128": 32
+        },
+        "floats_per_lane": {
+          "1": 1,
+          "4": 1,
+          "16": 1,
+          "32": 1,
+          "64": 2,
+          "128": 4
+        },
+        "layout": "cursor merge of four adjacent rows on the original CSR, no format"
+      },
+      "sorted_vec": "wide_rows COOP=false SORTED=true, first-column order as sorted_wide"
+    },
+    "r7": {
+      "widths": [
+        1,
+        4,
+        16,
+        32,
+        64,
+        128
+      ],
+      "stream7": {
+        "columns_per_lane": {
+          "1": 1,
+          "4": 1,
+          "16": 1,
+          "32": 1,
+          "64": 2,
+          "128": 2
+        },
+        "warps": 4,
+        "widths": [
+          1,
+          4,
+          16,
+          32,
+          64,
+          128
+        ],
+        "upload": "three asynchronous copies of the pageable CSR arrays into one allocation, the arrays as sub-views at their original offsets; the host arrays stay valid until the stream completes (control stream7_pinned: one pinned staging buffer, one copy)",
+        "mapping": "K/V adjacent lanes per row, every lane walks all entries, scalar branch of the same kernel for unaligned B or C"
+      },
+      "split_tail7": {
+        "limit": 4096,
+        "segment": 512,
+        "warps": 8,
+        "task_blocks": 192,
+        "rows_per_scan_block": 256,
+        "launches_per_call": 2,
+        "build": "split7_count, split7_offsets, split7_build on the device: per-row task counts, block-local prefix, prefix of block totals, descriptors",
+        "tasks": "rows<=256 Compact mapping; 256<len<=limit one CTA; len>limit segments of at most `segment` entries with private partials, second kernel sums a row's segments in segment order, nothing atomic",
+        "bounds": "ultra segments <= ceil(nnz/segment)+floor(nnz/(limit+1)), medium rows <= floor(nnz/257), partials 4*32*tiles per ultra segment",
+        "controls": "split7_single: the same thresholds, every long row in one CTA"
+      },
+      "wide7": {
+        "columns_per_lane": {
+          "64": 2,
+          "128": 2
+        },
+        "warps_per_block": 4,
+        "widths": [
+          64,
+          128
+        ],
+        "mapping": "K/(32V) warps per row in natural order, each warp on a disjoint block of 32V columns, slices of 32 entries, warp-uniform CSR reads"
+      },
+      "bucket7": {
+        "window": 512,
+        "windows": [
+          128,
+          512
+        ],
+        "classes": [
+          0,
+          "1-8",
+          "9-32",
+          "33-256",
+          ">256"
+        ],
+        "build": "bucket7_map: stable counting sort of every window, row-number map only",
+        "arithmetic": "wide7 over the map; every output row keeps its index"
+      },
+      "development_controls": [
+        "stream7_pinned",
+        "stream7_compact",
+        "split7_single"
+      ],
+      "override": null
+    }
+  },
+  "methods": [
+    "csr",
+    "csr4",
+    "warp_row",
+    "packed_csr",
+    "packed_csr4",
+    "tile",
+    "stripe",
+    "balance",
+    "compact",
+    "packed_cusparse",
+    "direct_tile",
+    "direct_compact",
+    "sorted_tile",
+    "sorted_compact",
+    "tail_cta",
+    "merge4",
+    "stream7",
+    "split_tail7",
+    "cusparse",
+    "cusparse2",
+    "split",
+    "ge_crc",
+    "spmv",
+    "scale_only_v7",
+    "width_v7",
+    "reuse_only_v7",
+    "scale_v7",
+    "scale_reuse_v7",
+    "budget_v7",
+    "scale_budget_v7",
+    "adaptive_v7",
+    "v7_repeat",
+    "v7_no_new",
+    "v7_no_tail",
+    "v7_no_locality",
+    "v7_no_library",
+    "v7_always_probe",
+    "adaptive_v6"
+  ],
+  "rounds": 9,
+  "dense_seed": "42+k",
+  "order_seed": 127,
+  "widths": [
+    1,
+    4,
+    16,
+    32
+  ],
+  "counts": [
+    1,
+    8,
+    16,
+    32
+  ],
+  "precision": "FP32",
+  "timing": "sync before + plan then N calls alternating two B buffers + sync",
+  "phase": "test_base",
+  "public": true,
+  "event_protocol": {
+    "warmup": 8,
+    "windows": 3,
+    "calls_per_window": 16
+  }
+}

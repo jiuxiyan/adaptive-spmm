@@ -1,0 +1,58 @@
+{
+  "states": [
+    {
+      "moment": "start",
+      "clocksource": "acpi_pm",
+      "sleep_monotonic_s": 5.396564811000644,
+      "sleep_wall_s": 5.396566390991211,
+      "host_clock": "powershell.exe UtcNow",
+      "monotonic_over_wall": 0.999999707222991,
+      "monotonic_over_host": 0.9951253391480814,
+      "event_ms": 48.75132751464844,
+      "monotonic_ms": 48.643808199994965,
+      "monotonic_over_event": 0.9977945356540052
+    },
+    {
+      "moment": "middle",
+      "clocksource": "acpi_pm",
+      "sleep_monotonic_s": 5.4002228190001915,
+      "sleep_wall_s": 5.400223970413208,
+      "host_clock": "powershell.exe UtcNow",
+      "monotonic_over_wall": 0.9999997867842106,
+      "monotonic_over_host": 0.9952493436403064,
+      "event_ms": 46.43635177612305,
+      "monotonic_ms": 45.557361200189916,
+      "monotonic_over_event": 0.9810710673359767
+    },
+    {
+      "moment": "after_operators",
+      "clocksource": "acpi_pm",
+      "sleep_monotonic_s": 5.550335760999587,
+      "sleep_wall_s": 5.550337553024292,
+      "host_clock": "powershell.exe UtcNow",
+      "monotonic_over_wall": 0.9999996771323028,
+      "monotonic_over_host": 1.0388051335141208,
+      "event_ms": 50.69414520263672,
+      "monotonic_ms": 49.86851639987435,
+      "monotonic_over_event": 0.9837135274801039
+    },
+    {
+      "moment": "end",
+      "clocksource": "acpi_pm",
+      "sleep_monotonic_s": 5.558396139997058,
+      "sleep_wall_s": 5.558398008346558,
+      "host_clock": "powershell.exe UtcNow",
+      "monotonic_over_wall": 0.9999996638690686,
+      "monotonic_over_host": 1.056930228840316,
+      "event_ms": 48.86220932006836,
+      "monotonic_ms": 51.00311059941305,
+      "monotonic_over_event": 1.0438150732260358
+    }
+  ],
+  "deviations": [
+    "after_operators: monotonic_over_host=1.0388",
+    "end: monotonic_over_host=1.0569",
+    "end: monotonic_over_event=1.0438"
+  ],
+  "note": "monotonic clock over wall, host and CUDA event clocks at four moments; a deviation beyond two percent flags absolute times"
+}

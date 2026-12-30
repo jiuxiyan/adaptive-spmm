@@ -1,0 +1,14 @@
+[
+  {
+    "matrix": "Freescale2",
+    "k": 128,
+    "method": "spmv",
+    "reason": "precheck_insufficient_device_memory: need 7804836720, available 7387217920"
+  },
+  {
+    "matrix": "wikipedia-20061104",
+    "k": 128,
+    "method": "spmv",
+    "reason": "precheck_insufficient_device_memory: need 8387666044, available 7387217920"
+  }
+]

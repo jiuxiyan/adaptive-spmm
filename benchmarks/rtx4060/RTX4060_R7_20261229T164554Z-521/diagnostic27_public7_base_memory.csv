@@ -1,0 +1,2 @@
+matrix,k,model_host_extra,model_device,device_free_end,device_total,pool_reserved_end,process_rss_peak
+Freescale2,32,1517885944,3581753328,5071962112,8585216000,2299233280,3784138752

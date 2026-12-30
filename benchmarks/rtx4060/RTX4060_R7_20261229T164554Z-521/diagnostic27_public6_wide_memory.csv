@@ -1,0 +1,2 @@
+matrix,k,model_host_extra,model_device,device_free_end,device_total,pool_reserved_end,process_rss_peak
+web-Stanford,64,698881224,2401144136,6957301760,8585216000,419725824,3784138752

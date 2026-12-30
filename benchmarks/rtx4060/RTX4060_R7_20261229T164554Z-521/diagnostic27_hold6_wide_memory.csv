@@ -1,0 +1,3 @@
+matrix,k,model_host_extra,model_device,device_free_end,device_total,pool_reserved_end,process_rss_peak
+hold6_block_scatter,64,482870080,2281068200,7198474240,8585216000,183241728,3784138752
+hold6_block_scatter,128,684196672,2381731496,7047479296,8585216000,334236672,3784138752

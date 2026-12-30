@@ -1,0 +1,48 @@
+{
+  "smoke": {
+    "rejected": [
+      "delete_trial",
+      "duplicate_record",
+      "drop_control",
+      "group_leak",
+      "modify_fingerprint",
+      "training_reads_holdout",
+      "unfrozen",
+      "digest_tamper",
+      "replace_frozen_table",
+      "illegal_width",
+      "implicit_kernel",
+      "repeat_diverges",
+      "replay_mismatch",
+      "fake_decision",
+      "online_mismatch",
+      "fake_event_windows",
+      "non_finite_time",
+      "numerical_limit",
+      "confuse_formal_and_diagnostics",
+      "missing_solution_copy",
+      "residual_failure",
+      "residual_unchecked",
+      "rank_deficient_as_full",
+      "unverified_export",
+      "false_verified"
+    ],
+    "not_applicable": [
+      "drop_measured_n16",
+      "stress_in_main",
+      "stress_unlisted",
+      "mirror_missing"
+    ],
+    "accepted": []
+  },
+  "formal": {
+    "rejected": [
+      "drop_measured_n16",
+      "stress_in_main",
+      "stress_unlisted",
+      "mirror_missing"
+    ],
+    "not_applicable": [],
+    "accepted": []
+  }
+}

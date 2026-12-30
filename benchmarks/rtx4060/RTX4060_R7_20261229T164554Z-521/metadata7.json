@@ -1,0 +1,1488 @@
+{
+  "calibration_cells": 720,
+  "ranking": [
+    "stream7",
+    "tail_cta",
+    "balance",
+    "split_tail7",
+    "packed_csr",
+    "compact",
+    "csr",
+    "direct_compact",
+    "tile",
+    "direct_tile",
+    "packed_csr4",
+    "warp_row",
+    "csr4",
+    "stripe",
+    "sorted_tile",
+    "merge4",
+    "sorted_compact"
+  ],
+  "raw_sha256": {
+    "cal_base_raw.csv": "9c342d6e9d5763c933b8dc3ce857a0f829f0f54cbe5789494ad14959ad97cbc2",
+    "cal_wide_raw.csv": "458a464150826d350b0717aeec0953da7a226c43d2d241690b3e6b39aa582e92",
+    "fit5_base_raw.csv": "f796681ccf78aa6e31cdc46c0373db3f12b8ea4b3f187ac2f0df5152aa4e2cec",
+    "fit5_wide_raw.csv": "05c417257e75e953d835c890980225b9f720b8a880d69fe7d7c50141eb35ccbb",
+    "fit6_base_raw.csv": "0126f6de4f585608ad75e47dc99efd204caeb7499f1f2960cf666a6b5203a941",
+    "fit6_wide_raw.csv": "67176b4469671b4b26eab9553bb240939475859b03b20027534694405e8f0993",
+    "fit7_base_raw.csv": "3dfb5e1a253083a4b00ca0132df3bbb9e73807aaf645bbdc436e6cef41d6a17a",
+    "fit7_wide_raw.csv": "b7fc32dbe8754fae79410782cc4c3e3d5452b7f6ec1400cb7489d97058696f62",
+    "train_base_raw.csv": "a038d04cfe544309e9042b05b1906755902ee361090c7e9be049f9363e7b43f3",
+    "train_wide_raw.csv": "829f3f8219a628eca04a5f4225b30ac803db9c5b2217bf33d68ae9c922a7e0f2",
+    "tune_base_raw.csv": "32b855a8cb745e1ceaaa88fe22b82b8286c72aad2382b6e075097c6663ac9685",
+    "tune_wide_raw.csv": "1ed9ff6a1f2798de4dfb12aeb2273bf39385d0739d3d42c8c7f6b2471c486a16"
+  },
+  "rules": [
+    {
+      "fallback": false,
+      "key": [
+        0
+      ],
+      "method": "scale_only_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        1
+      ],
+      "method": "scale_only_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        2
+      ],
+      "method": "scale_only_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        1
+      ],
+      "method": "width_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        4
+      ],
+      "method": "width_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        16
+      ],
+      "method": "width_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        32
+      ],
+      "method": "width_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        64
+      ],
+      "method": "width_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        128
+      ],
+      "method": "width_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        1
+      ],
+      "method": "reuse_only_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        8
+      ],
+      "method": "reuse_only_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        16
+      ],
+      "method": "reuse_only_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        32
+      ],
+      "method": "reuse_only_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        1
+      ],
+      "method": "scale_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        4
+      ],
+      "method": "scale_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        16
+      ],
+      "method": "scale_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        32
+      ],
+      "method": "scale_v7",
+      "path": "tail_cta",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        64
+      ],
+      "method": "scale_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        128
+      ],
+      "method": "scale_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        1
+      ],
+      "method": "scale_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        4
+      ],
+      "method": "scale_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        16
+      ],
+      "method": "scale_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        32
+      ],
+      "method": "scale_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        64
+      ],
+      "method": "scale_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        128
+      ],
+      "method": "scale_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        1
+      ],
+      "method": "scale_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        4
+      ],
+      "method": "scale_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        16
+      ],
+      "method": "scale_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        32
+      ],
+      "method": "scale_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        64
+      ],
+      "method": "scale_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        128
+      ],
+      "method": "scale_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        1
+      ],
+      "method": "scale_reuse_v7",
+      "path": "packed_csr",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        8
+      ],
+      "method": "scale_reuse_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        16
+      ],
+      "method": "scale_reuse_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        32
+      ],
+      "method": "scale_reuse_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        1
+      ],
+      "method": "scale_reuse_v7",
+      "path": "stream7",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        8
+      ],
+      "method": "scale_reuse_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        16
+      ],
+      "method": "scale_reuse_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        32
+      ],
+      "method": "scale_reuse_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        1
+      ],
+      "method": "scale_reuse_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        8
+      ],
+      "method": "scale_reuse_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        16
+      ],
+      "method": "scale_reuse_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        32
+      ],
+      "method": "scale_reuse_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        1
+      ],
+      "method": "budget_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        8
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        16
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        32
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        4,
+        1
+      ],
+      "method": "budget_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        4,
+        8
+      ],
+      "method": "budget_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        4,
+        16
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        4,
+        32
+      ],
+      "method": "budget_v7",
+      "path": "balance",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        16,
+        1
+      ],
+      "method": "budget_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        16,
+        8
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        16,
+        16
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        16,
+        32
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        32,
+        1
+      ],
+      "method": "budget_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        32,
+        8
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        32,
+        16
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        32,
+        32
+      ],
+      "method": "budget_v7",
+      "path": "tail_cta",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        64,
+        1
+      ],
+      "method": "budget_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        64,
+        8
+      ],
+      "method": "budget_v7",
+      "path": "balance",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        64,
+        16
+      ],
+      "method": "budget_v7",
+      "path": "balance",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        64,
+        32
+      ],
+      "method": "budget_v7",
+      "path": "balance",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        128,
+        1
+      ],
+      "method": "budget_v7",
+      "path": "stream7",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        128,
+        8
+      ],
+      "method": "budget_v7",
+      "path": "balance",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        128,
+        16
+      ],
+      "method": "budget_v7",
+      "path": "balance",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        128,
+        32
+      ],
+      "method": "budget_v7",
+      "path": "balance",
+      "units": 39
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        1,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        1,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        1,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        1,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        4,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        4,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        4,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        4,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        16,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stripe",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        16,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        16,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        16,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        32,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "packed_csr",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        32,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        32,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        32,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        64,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "packed_cusparse",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        64,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        64,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        64,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        128,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "packed_cusparse",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        128,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        128,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        0,
+        128,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 17
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        1,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        1,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        1,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        1,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        4,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        4,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        4,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        4,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        16,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        16,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        16,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        16,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        32,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        32,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        32,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "split_tail7",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        32,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        64,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "split_tail7",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        64,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        64,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        64,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        128,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        128,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        128,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        1,
+        128,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "balance",
+      "units": 4
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        1,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        1,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        1,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        1,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        4,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        4,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        4,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        4,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        16,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        16,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        16,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        16,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        32,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        32,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        32,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        32,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "tail_cta",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        64,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        64,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        64,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "sorted_vec",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        64,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "sorted_vec",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        128,
+        1
+      ],
+      "method": "scale_budget_v7",
+      "path": "stream7",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        128,
+        8
+      ],
+      "method": "scale_budget_v7",
+      "path": "sorted_vec",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        128,
+        16
+      ],
+      "method": "scale_budget_v7",
+      "path": "sorted_vec",
+      "units": 18
+    },
+    {
+      "fallback": false,
+      "key": [
+        2,
+        128,
+        32
+      ],
+      "method": "scale_budget_v7",
+      "path": "sorted_vec",
+      "units": 18
+    }
+  ],
+  "selected": "stream7"
+}

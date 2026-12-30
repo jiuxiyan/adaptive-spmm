@@ -1,0 +1,3 @@
+kind,block,matrix,k,rhs,method,status,reason,rel,component
+skip,public7_stress,Freescale2,128,,spmv,skipped,"precheck_insufficient_device_memory: need 7804836720, available 7387217920",,
+skip,public7_stress,wikipedia-20061104,128,,spmv,skipped,"precheck_insufficient_device_memory: need 8387666044, available 7387217920",,
