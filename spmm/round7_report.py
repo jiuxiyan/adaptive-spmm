@@ -436,7 +436,8 @@ def ablations(folder):
             a=[];b=[];lab=[];missing=[]
             for name in solver.SYSTEMS:
                 for n in rhs:
-                    x=med.get((*left,name,n));y=med.get((*right,name,n))
+                    # groups are keyed (file, matrix, width, profile)
+                    x=med.get((left[0],name,n,left[1]));y=med.get((right[0],name,n,right[1]))
                     if x and y:
                         a.append(x[metric]);b.append(y[metric]);lab.append(name)
                     else:

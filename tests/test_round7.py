@@ -194,6 +194,38 @@ class SeventhRound(unittest.TestCase):
         self.assertEqual(rows[0]['g7'],fixed)
         self.assertIn(rows[0]['best_fixed'],design.candidates(4))
 
+    def test_solver_ablations_pair_the_formal_host_profile(self):
+        # The groups are keyed (file, matrix, width, profile); the lookups
+        # used another order and the table stayed empty (development record,
+        # section 7 item 28).
+        import csv, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from spmm import round7_report as report, round7_solver as solver
+        fields=['matrix','rhs','stage','trial','backend','profile','status','total_ms','av_ms','prepare_ms']
+        def row(matrix,rhs,stem,profile,trial,total):
+            return dict(matrix=matrix,rhs=str(rhs),stage='formal' if stem=='solve_raw' else 'ablation',trial=str(trial),
+                        backend=report.V,profile=profile,status='ok',total_ms=str(total),av_ms='1',prepare_ms='1')
+        names=solver.SYSTEMS[:2]
+        tables={}
+        for stem in ('solve_raw','solve_ablation'):
+            for profile in (('host',) if stem=='solve_raw' else solver.ABLATIONS):
+                for name in names:
+                    tables.setdefault(stem,[]).extend(
+                        row(name,4,stem,profile,t,10+t if stem=='solve_raw' else 8+t) for t in range(solver.REPEATS))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            for stem,rows in tables.items():
+                with (folder/f'{stem}.csv').open('w',newline='',encoding='utf8') as f:
+                    w=csv.DictWriter(f,fieldnames=fields,lineterminator='\n'); w.writeheader(); w.writerows(rows)
+            with patch.object(solver,'SYSTEMS',names):
+                out=report.ablations(folder)
+        self.assertEqual({r['comparison'] for r in out},{f'host_vs_{profile}' for profile in solver.ABLATIONS})
+        formal=[r for r in out if r['comparison']=='host_vs_device_only' and r['metric']=='full'][0]
+        middle=(solver.REPEATS-1)/2
+        self.assertEqual(float(formal['speedup']),(10+middle)/(8+middle))   # median 10+t over median 8+t
+        self.assertEqual(formal['matched'],2)   # the two systems at width 4; the other widths are listed as missing
+
 
 if __name__ == '__main__':
     unittest.main()
